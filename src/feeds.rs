@@ -612,7 +612,14 @@ pub fn sync() -> Result<usize> {
 
     // Feeds set to "always full text": fetch what is new, so it reads offline.
     // Website requests can take minutes; the sync answers first.
-    if !FULL_TEXT.swap(true, Ordering::AcqRel) {
+    let full_text: bool = db()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key LIKE 'fulltext:%' AND value = '1')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(true);
+    if full_text && !FULL_TEXT.swap(true, Ordering::AcqRel) {
         crate::jobs::run(crate::jobs::Kind::Action, || {
             struct Done;
             impl Drop for Done {
@@ -714,16 +721,28 @@ fn reconcile(
     drop(update);
     // Changes made during HTTP requests are newer than this snapshot.
     // Keep them visible and queued until a later push acknowledges them.
-    tx.execute_batch(
-        "UPDATE articles SET read = (SELECT set_ FROM actions WHERE article = articles.id AND tag = 'user/-/state/com.google/read' ORDER BY seq DESC LIMIT 1)
-         WHERE EXISTS (SELECT 1 FROM actions WHERE article = articles.id AND tag = 'user/-/state/com.google/read');
-         UPDATE articles SET starred = (SELECT set_ FROM actions WHERE article = articles.id AND tag = 'user/-/state/com.google/starred' ORDER BY seq DESC LIMIT 1)
-         WHERE EXISTS (SELECT 1 FROM actions WHERE article = articles.id AND tag = 'user/-/state/com.google/starred');",
-    )?;
+    apply_pending(&tx)?;
     let cutoff = db::now() - KEEP_READ;
     tx.execute("DELETE FROM search_rows WHERE doc IN (SELECT 'a' || id FROM articles WHERE read AND NOT starred AND published < ? AND NOT EXISTS (SELECT 1 FROM marks WHERE doc = 'a' || articles.id))", [cutoff])?;
     tx.execute("DELETE FROM articles WHERE read AND NOT starred AND published < ? AND NOT EXISTS (SELECT 1 FROM marks WHERE doc = 'a' || articles.id)", [cutoff])?;
     Ok(tx.commit()?)
+}
+
+/// Start with the queue, usually empty, instead of visiting every article twice.
+fn apply_pending(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let pending: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM actions)", [], |r| r.get(0))?;
+    if !pending {
+        return Ok(());
+    }
+    for (column, tag) in [("read", READ), ("starred", STARRED)] {
+        db.prepare_cached(&format!(
+            "UPDATE articles SET {column} = set_ FROM actions
+             WHERE seq IN (SELECT max(seq) FROM actions WHERE tag = ?1 GROUP BY article)
+             AND article = articles.id AND {column} != set_"
+        ))?
+        .execute([tag])?;
+    }
+    Ok(())
 }
 
 /// Full text for up to 40 new unread articles of "always full text" feeds.
@@ -983,4 +1002,32 @@ pub fn read_all(scope: &Scope) -> Result<Vec<i64>> {
     set_tags(&tx, &ids, Some(true), None)?;
     tx.commit()?;
     Ok(ids)
+}
+
+#[test]
+fn newest_pending_change_wins_per_article_and_tag() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE articles(id INTEGER PRIMARY KEY, read INTEGER, starred INTEGER);
+         CREATE TABLE actions(seq INTEGER PRIMARY KEY, article INTEGER, tag TEXT, set_ INTEGER);
+         INSERT INTO articles VALUES (1,0,1),(2,1,0),(3,0,0);",
+    )?;
+    let before = db.total_changes();
+    apply_pending(&db)?;
+    assert_eq!(db.total_changes(), before);
+    db.execute(
+        "INSERT INTO actions(article,tag,set_) VALUES (1,?1,0),(2,?2,1),(1,?1,1),(1,?2,0),(99,?1,1)",
+        [READ, STARRED],
+    )?;
+    apply_pending(&db)?;
+    let rows = db
+        .prepare("SELECT read, starred FROM articles ORDER BY id")?
+        .query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i32>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(rows, [(1, 0), (1, 1), (0, 0)]);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM actions", [], |r| r.get::<_, i32>(0))?,
+        5
+    );
+    Ok(())
 }
