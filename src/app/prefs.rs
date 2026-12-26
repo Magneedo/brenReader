@@ -16,6 +16,8 @@ pub struct Prefs {
     pub justify: bool,
     /// Books turn pages; off means one scrolling column per chapter.
     pub paged: bool,
+    /// Articles turn pages, too.
+    pub article_pages: bool,
     /// Fixed pages: "page" shows the whole page, "width" fills the width.
     fit: String,
     /// 0 single page, 1 two-page spread, 2 continuous scroll.
@@ -36,6 +38,7 @@ impl Default for Prefs {
             margin: 24.0,
             justify: true,
             paged: true,
+            article_pages: PAPER,
             fit: "page".into(),
             layout: 0,
             recolor: false,
@@ -126,16 +129,26 @@ impl Prefs {
     }
 }
 
+/// What the settings are for.
+#[derive(Clone, PartialEq)]
+pub enum What {
+    Books,
+    /// The feed of the one that is open, and whether it loads the full text.
+    Articles(Option<(String, bool)>),
+    /// PDF files and comics.
+    Pages,
+}
+
 /// What the settings sheet shows.
 pub struct Sheet {
-    flow: bool,
+    what: What,
     /// The fonts to pick from, while they are listed.
     fonts: Option<Vec<String>>,
 }
 
 impl App {
-    pub fn reading_settings(&mut self, flow: bool) {
-        self.reading = Some(Sheet { flow, fonts: None });
+    pub fn reading_settings(&mut self, what: What) {
+        self.reading = Some(Sheet { what, fonts: None });
     }
 
     pub(super) fn reading_sheet(&mut self, ui: &mut Ui) {
@@ -144,8 +157,7 @@ impl App {
         };
         let before = self.prefs.clone();
         let prefs = &mut self.prefs;
-        let flow = sheet.flow;
-        let mut pick = false;
+        let (mut pick, mut full) = (false, None);
         let closed = ui.sheet(dialog_id("reading"), 560.0, |ui, r| {
             let mut c = Column::new(r);
             let on = THEMES.iter().position(|t| t.0 == prefs.theme);
@@ -153,7 +165,7 @@ impl App {
             if let Some(i) = choose(ui, &mut c, "Theme", &themes, on.unwrap_or(0)) {
                 prefs.theme = THEMES[i].0.into();
             }
-            if flow {
+            if sheet.what != What::Pages {
                 let family = Style {
                     family: prefs.family(ui),
                     ..Style::new(15.0)
@@ -206,18 +218,27 @@ impl App {
                     22,
                     margin,
                 );
-                if let Some(i) = choose(
-                    ui,
-                    &mut c,
-                    "Reading",
-                    &["Pages", "Scroll"],
-                    !prefs.paged as usize,
-                ) {
-                    prefs.paged = i == 0;
+                let paged = match sheet.what {
+                    What::Articles(_) => &mut prefs.article_pages,
+                    _ => &mut prefs.paged,
+                };
+                let ways = ["Pages", "Scroll"];
+                if let Some(i) = choose(ui, &mut c, "Reading", &ways, !*paged as usize) {
+                    *paged = i == 0;
                 }
                 let on = !prefs.justify as usize;
                 if let Some(i) = choose(ui, &mut c, "Alignment", &["Justified", "Left"], on) {
                     prefs.justify = i == 0;
+                }
+                if let What::Articles(Some((feed, on))) = &mut sheet.what {
+                    c.y += 4.0;
+                    let place = c.take(64.0).inset(-16.0, 0.0);
+                    if super::feeds::full_switch(ui, place, *on) {
+                        *on = !*on;
+                        full = Some(*on);
+                        save(&format!("fulltext:{feed}"), if *on { "1" } else { "0" });
+                        ui.again();
+                    }
                 }
             } else {
                 let options = ["Single", "Spread", "Scroll"];
@@ -252,6 +273,9 @@ impl App {
             self.prefs.save();
             ui.again();
         }
+        if let Some(full) = full {
+            self.read_full(full);
+        }
         if closed {
             ui.again();
         } else {
@@ -273,6 +297,7 @@ impl App {
                 TEXT,
             );
             let chosen = self.prefs.font.clone();
+            ui.rows(list, 48.0);
             ui.scroll(list, r, height, |ui, all| {
                 for (i, name) in fonts.iter().enumerate() {
                     let place = rect(all.x, all.y + i as f32 * 48.0, all.w, 48.0);

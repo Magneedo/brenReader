@@ -6,6 +6,7 @@ pub mod device;
 mod feeds;
 mod flow;
 mod library;
+mod menu;
 mod paged;
 mod pictures;
 mod prefs;
@@ -64,6 +65,48 @@ fn middle(r: Rect, width: f32) -> Rect {
     rect(r.x + (r.w - width) / 2.0, r.y, width, r.h)
 }
 
+/// How high the bar at the top of a page is, and the one with its search.
+const BAR: f32 = 56.0;
+
+/// The title in that bar. With `more` it opens something: its place, once it
+/// was pressed.
+fn page_title(ui: &mut Ui, mut r: Rect, title: &str, more: bool) -> Option<Rect> {
+    let style = Style::new(16.0).bold();
+    if !more {
+        ui.label(r, title, style, TEXT);
+        return None;
+    }
+    let width = (ui.fonts.width(style, title) + 36.0).min(r.w);
+    let mut place = r.cut_left(width);
+    let whole = place;
+    let tap = ui.tap(ui.id("title"), place);
+    if tap.over || tap.focused {
+        let color = if tap.focused { ACCENT } else { PRESSED };
+        ui.fill(place.inset(-6.0, 4.0), 12.0, color);
+    }
+    ui.icon(place.cut_right(28.0), icons::EXPAND_MORE, 20.0, TEXT);
+    ui.label(place, title, style, TEXT);
+    tap.clicked.then_some(whole)
+}
+
+/// The search field below the bar, as wide as the page; true once something
+/// else is in it.
+fn page_search(ui: &mut Ui, r: &mut Rect, query: &mut Field, hint: &str) -> bool {
+    let place = r.cut_top(BAR).inset(12.0, 4.0);
+    let look = FieldLook {
+        hint,
+        icon: Some(icons::SEARCH),
+        ..Default::default()
+    };
+    ui.field(ui.id("query"), place, query, look) == Some(Typed::Changed)
+}
+
+/// The line between those bars and the page.
+fn page_line(ui: &mut Ui, r: &mut Rect) {
+    r.cut_top(4.0);
+    ui.fill(r.cut_top(1.0), 0.0, LINE);
+}
+
 /// Puts things side by side, and on the next line when there is no room.
 pub struct Wrap {
     r: Rect,
@@ -111,6 +154,7 @@ pub use crate::ui::Kind as Kind_;
 
 pub struct App {
     page: usize,
+    menu: menu::Menu,
     feeds: feeds::Page,
     library: library::Page,
     search: search::Page,
@@ -148,6 +192,8 @@ struct Syncing {
     due: f64,
     /// Seconds from now, asked for since the last pass.
     wanted: Option<f64>,
+    /// Somebody came back to the window, maybe from another device.
+    back: bool,
     busy: bool,
     /// Books that were sent here are being loaded.
     loading: bool,
@@ -159,14 +205,19 @@ struct Syncing {
 /// Seconds between syncs when nothing happens here. On paper the network is
 /// off by then.
 const EVERY: f64 = if PAPER { 6.0 * 3600.0 } else { 300.0 };
+/// What was synced less than this long ago is not asked for because somebody
+/// comes back to the window.
+const SETTLED: f64 = 15.0;
 
 impl App {
     fn new() -> App {
         let zoom = db::setting("ui_scale").and_then(|s| s.parse().ok());
-        App {
+        let menu = menu::Menu::load();
+        let mut app = App {
             page: 0,
+            menu,
             feeds: feeds::Page::new(),
-            library: library::Page::default(),
+            library: library::Page::new(),
             search: search::Page::default(),
             settings: settings::Page::default(),
             browse: None,
@@ -190,22 +241,26 @@ impl App {
             found: None,
             #[cfg(feature = "kobo")]
             device: device::Device::load(),
-        }
+        };
+        app.go(app.menu.shown()[0]);
+        app
     }
 
-    /// The book that is open.
+    /// The book that is open, or the one that was read last.
     #[cfg(feature = "kobo")]
     pub fn reading(&self) -> Option<i64> {
-        let doc = &self.reader.as_ref()?.common.doc;
-        doc.strip_prefix('b')?.parse().ok()
+        let doc = self.reader.as_ref().map(|r| &r.common.doc);
+        let open = doc.and_then(|doc| doc.strip_prefix('b')?.parse().ok());
+        open.or_else(crate::library::last)
     }
 
-    /// Opens the book that was open last time; false when there was none.
+    /// Opens the book that was open last time.
     #[cfg(feature = "kobo")]
-    pub fn resume(&mut self) -> bool {
-        self.go(1);
-        let open = db::setting("open").and_then(|id| id.parse().ok());
-        open.map(|id| self.open_book(id, None)).is_some()
+    pub fn resume(&mut self) {
+        if let Some(id) = db::setting("open").and_then(|id| id.parse().ok()) {
+            self.go(1);
+            self.open_book(id, None);
+        }
     }
 
     /// Says something at the bottom of the window.
@@ -231,6 +286,9 @@ impl App {
         if let Some(seconds) = state.wanted.take() {
             state.due = state.due.min(ui.now + seconds);
         }
+        if std::mem::take(&mut state.back) && ui.now > state.due - EVERY + SETTLED {
+            state.due = ui.now;
+        }
         if state.busy {
             return;
         }
@@ -242,6 +300,10 @@ impl App {
                 match result {
                     Ok(changed) => {
                         (app.sync.error, app.sync.refused) = (None, false);
+                        if changed.iter().any(|doc| doc == sync::APP) {
+                            app.menu = menu::Menu::load();
+                            app.library.restore();
+                        }
                         if !changed.is_empty() {
                             app.refresh_reader(&changed);
                             app.library.load();
@@ -287,9 +349,14 @@ impl App {
     }
 
     fn go(&mut self, page: usize) {
-        self.page = page;
+        let before = std::mem::replace(&mut self.page, page);
         match page {
-            1 => self.library.load(),
+            1 => {
+                if before == 1 {
+                    self.library.leave_series();
+                }
+                self.library.load();
+            }
             3 => self.settings.load_account(),
             _ => {}
         }
@@ -384,17 +451,16 @@ impl App {
             ui.fill(r.cut_left(BORDER), 0.0, LINE);
             r.cut_bottom(if PAPER { ui.keyboard } else { ui.insets[2] });
             rail.cut_top(8.0);
-            for (i, (icon, label)) in PAGES.iter().enumerate() {
-                let place = rail.cut_top(68.0);
-                self.destination(ui, i, place, *icon, label);
+            for page in self.menu.shown() {
+                self.destination(ui, page, rail.cut_top(68.0));
             }
         } else {
             r.cut_bottom(if PAPER { ui.keyboard } else { ui.insets[2] });
             let mut bar = r.cut_bottom(if ui.keyboard > 0.0 { 0.0 } else { 72.0 });
-            let width = bar.w / PAGES.len() as f32;
-            for (i, (icon, label)) in PAGES.iter().enumerate() {
-                let place = bar.cut_left(width);
-                self.destination(ui, i, place, *icon, label);
+            let shown = self.menu.shown();
+            let width = bar.w / shown.len() as f32;
+            for page in shown {
+                self.destination(ui, page, bar.cut_left(width));
             }
         }
         ui.clipped(r, |ui| match self.page {
@@ -406,7 +472,8 @@ impl App {
         self.page_keys(ui);
     }
 
-    fn destination(&mut self, ui: &mut Ui, page: usize, r: Rect, icon: char, label: &str) {
+    fn destination(&mut self, ui: &mut Ui, page: usize, r: Rect) {
+        let (icon, label) = PAGES[page];
         let tap = ui.tap(ui.id(("page", page)), r);
         let on = page == self.page;
         let pill = rect(r.x + (r.w - 56.0) / 2.0, r.y + 6.0, 56.0, 32.0);
@@ -437,8 +504,8 @@ impl App {
             }
             return;
         }
-        for page in 0..PAGES.len() {
-            if ui.pressed(Key::Char((b'1' + page as u8) as char)) {
+        for (i, page) in self.menu.shown().into_iter().enumerate() {
+            if ui.pressed(Key::Char((b'1' + i as u8) as char)) {
                 self.go(page);
                 ui.again();
             }
@@ -452,7 +519,7 @@ impl App {
         }
         if ui.pressed(Key::Char('?')) {
             let mut keys = vec![
-                ("1  2  3  4", "Feeds, Library, Search, Settings"),
+                ("1  2  3  4", "The pages, in the order of the menu"),
                 ("/", "Search this page"),
                 ("Esc", "Leave the search field"),
                 ("Ctrl+=  Ctrl+-  Ctrl+0", "UI scale: larger, smaller, 100%"),
@@ -531,12 +598,13 @@ pub fn write<T: Send + 'static>(
 /// Stores a setting without waiting for whoever writes to the database.
 pub fn save(key: &str, value: impl Into<String>) {
     let (key, value) = (key.to_string(), value.into());
+    let shared = db::is_ours(&key);
     write(
         move || db::set_setting(&key, &value),
-        |app, result| {
-            if let Err(e) = result {
-                app.say(format!("Not saved: {e}"));
-            }
+        move |app, result| match result {
+            Ok(()) if shared => app.sync_in(3.0),
+            Ok(()) => {}
+            Err(e) => app.say(format!("Not saved: {e}")),
         },
     );
 }
@@ -638,13 +706,19 @@ impl Shell {
     /// Keeps what would be lost when the app ends or is put aside.
     pub fn close(&mut self) {
         if let Some(mut reader) = self.app.reader.take() {
-            reader.close(&self.app, &self.ui);
+            reader.close(&self.app);
             self.app.reader = Some(reader);
         }
         if !PAPER {
             // Back from being put aside: another device may have been used.
             self.app.sync.due = 0.0;
         }
+    }
+
+    /// The window is looked at again.
+    pub fn back(&mut self) {
+        self.app.sync.back = true;
+        self.stale = true;
     }
 
     /// Whether what is at the top of the window is light (iOS draws there).

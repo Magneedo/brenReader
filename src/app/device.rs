@@ -10,7 +10,7 @@ use super::*;
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Kept {
-    /// Percent.
+    /// Percent; without any the screen is black, so there is always some.
     pub light: u8,
     /// Of ten.
     pub warmth: u8,
@@ -49,6 +49,8 @@ pub struct Network {
     /// Percent.
     pub strength: u8,
     pub locked: bool,
+    /// Joined before, so its password is there.
+    pub known: bool,
 }
 
 /// What the shell is to do next.
@@ -56,8 +58,8 @@ pub struct Network {
 pub enum Ask {
     Sleep,
     Scan,
-    /// Name and password.
-    Join(String, String),
+    /// Name and password; None for a network that is known.
+    Join(String, Option<String>),
     Leave(Leave),
 }
 
@@ -81,14 +83,18 @@ pub struct Device {
     open: bool,
     networks: Option<Vec<Network>>,
     joining: Option<(String, Field)>,
+    /// The password is typed next.
+    typing: bool,
 }
 
 impl Device {
     pub fn load() -> Device {
         let kept = db::setting("device").unwrap_or_default();
+        let mut kept: Kept = serde_json::from_str(&kept).unwrap_or_default();
+        kept.light = kept.light.max(1);
         let new = db::setting("welcomed").is_none() && crate::sync::account().is_none();
         Device {
-            kept: serde_json::from_str(&kept).unwrap_or_default(),
+            kept,
             setup: new.then_some(0),
             ..Default::default()
         }
@@ -114,6 +120,14 @@ impl Device {
         if self.networks.is_some() {
             self.networks = Some(networks);
         }
+    }
+
+    /// Asks for the password of a network.
+    pub fn ask_password(&mut self, name: String) {
+        let mut field = Field::default();
+        field.shown = true;
+        self.joining = Some((name, field));
+        self.typing = true;
     }
 
     /// Whether somebody looks at networks, which needs Wi-Fi.
@@ -312,22 +326,23 @@ impl App {
             }
             ui.label(head, &title, Style::new(20.0), TEXT);
             c.y += 12.0;
-            let mut dial = |ui: &mut Ui, label: &str, value: &mut u8, most: u8| {
+            let mut dial = |ui: &mut Ui, label: &str, value: &mut u8, least: u8, most: u8| {
                 let mut place = c.take(52.0);
                 ui.label(place.cut_left(76.0), label, Style::new(15.0), TEXT);
                 let shown = value.to_string();
                 let right = place.cut_right(36.0);
                 ui.label_at(right, &shown, Style::new(14.0), DIM, Align::Center);
                 let id = ui.id(("dial", label));
-                let range = (0.0, most as f32);
-                if let Some(next) = ui.slider(id, place, *value as f32, range, most as usize) {
+                let range = (least as f32, most as f32);
+                let steps = (most - least) as usize;
+                if let Some(next) = ui.slider(id, place, *value as f32, range, steps) {
                     *value = next.round() as u8;
                     ui.again();
                 }
             };
             let kept = &mut device.kept;
-            dial(ui, "Light", &mut kept.light, 100);
-            dial(ui, "Warmth", &mut kept.warmth, 10);
+            dial(ui, "Light", &mut kept.light, 1, 100);
+            dial(ui, "Warmth", &mut kept.warmth, 0, 10);
             c.y += 4.0;
             let wide = |c: &mut Column| c.take(60.0).inset(-16.0, 0.0);
             let place = wide(&mut c);
@@ -412,11 +427,16 @@ impl App {
             if networks.is_empty() {
                 return ui.empty(r, icons::WIFI, "Looking around…");
             }
+            ui.rows(ui.id("networks"), 56.0);
             ui.scroll(ui.id("networks"), r, height, |ui, all| {
                 for (i, network) in networks.iter().enumerate() {
                     let place = rect(all.x, all.y + i as f32 * 56.0, all.w, 56.0);
-                    let locked = if network.locked { "" } else { " · open" };
-                    let more = format!("{}%{locked}", network.strength);
+                    let how = match (network.known, network.locked) {
+                        (true, _) => " · saved",
+                        (false, true) => "",
+                        (false, false) => " · open",
+                    };
+                    let more = format!("{}%{how}", network.strength);
                     let id = ui.id(("network", i));
                     if ui
                         .tile(id, place, icons::WIFI, &network.name, &more)
@@ -428,11 +448,15 @@ impl App {
             });
         });
         match chosen {
-            Some(network) if network.locked => {
-                self.device.joining = Some((network.name, Field::default()));
-                ui.focus_on(dialog_id("password"));
+            Some(network) if network.known => {
+                self.device.ask = Some(Ask::Join(network.name, None));
             }
-            Some(network) => self.device.ask = Some(Ask::Join(network.name, String::new())),
+            Some(network) if network.locked => {
+                self.device.ask_password(network.name);
+            }
+            Some(network) => {
+                self.device.ask = Some(Ask::Join(network.name, Some(String::new())));
+            }
             None if !closed => {
                 self.device.networks = Some(networks);
                 return;
@@ -446,13 +470,16 @@ impl App {
         let Some((name, mut field)) = self.device.joining.take() else {
             return;
         };
+        if std::mem::take(&mut self.device.typing) {
+            ui.focus_on(dialog_id("password"));
+        }
         let mut answer = None;
         let closed = ui.modal(dialog_id("join"), 440.0, |ui, r| {
             let mut c = Column::new(r);
             c.y += ui.title(c.rest(), &name) + 20.0;
             let look = FieldLook {
                 label: "Password",
-                address: true,
+                secret: true,
                 ..Default::default()
             };
             let typed = ui.field(dialog_id("password"), c.take(52.0), &mut field, look);
@@ -464,7 +491,7 @@ impl App {
             c.height()
         });
         if answer == Some(1) {
-            self.device.ask = Some(Ask::Join(name, field.text));
+            self.device.ask = Some(Ask::Join(name, Some(field.text)));
         } else if !closed && answer.is_none() {
             self.device.joining = Some((name, field));
             return;

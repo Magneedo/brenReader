@@ -17,15 +17,11 @@ const ROW: f32 = 84.0;
 impl App {
     pub(super) fn search_page(&mut self, ui: &mut Ui, mut r: Rect) {
         let page = &mut self.search;
-        let look = FieldLook {
-            hint: "Search articles and books",
-            icon: Some(icons::SEARCH),
-            ..Default::default()
-        };
-        let place = r.cut_top(72.0).inset(12.0, 12.0);
-        if ui.field(ui.id("query"), place, &mut page.query, look) == Some(Typed::Changed) {
+        page_title(ui, r.cut_top(BAR).inset(16.0, 4.0), "Search", false);
+        if page_search(ui, &mut r, &mut page.query, "Search articles and books") {
             page.at = Some(ui.now + 0.15);
         }
+        page_line(ui, &mut r);
         if let Some(at) = page.at {
             if ui.now < at {
                 ui.wake_at(at);
@@ -45,6 +41,7 @@ impl App {
         }
         let mut open = None;
         let all = page.found.len() as f32 * ROW;
+        ui.rows(ui.id("found"), ROW);
         ui.scroll(ui.id("found"), r, all, |ui, all| {
             let first = (((r.y - all.y) / ROW).floor() - 1.0).max(0.0) as usize;
             let last = ((r.bottom() - all.y) / ROW).ceil() as usize + 1;

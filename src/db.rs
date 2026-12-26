@@ -88,6 +88,15 @@ CREATE TRIGGER book_gone AFTER DELETE ON books BEGIN
     UPDATE settings SET value = '0' WHERE key = 'sync_since'; END;
 ";
 
+/// The settings that go with the account: how the menu and the library are
+/// arranged, and which feeds load the full text. `new` is a row of settings.
+const OURS: &str = "(new.key IN ('menu', 'library') OR new.key GLOB 'fulltext:*')";
+
+/// Whether a setting may come from another device.
+pub fn is_ours(key: &str) -> bool {
+    matches!(key, "menu" | "library") || key.starts_with("fulltext:")
+}
+
 /// A trigger that notes a change, never earlier than what is known of it.
 fn note(name: &str, on: &str, when: &str, key: &str, waiting: i64) -> String {
     format!(
@@ -231,6 +240,25 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
         sql += &note("unmark", "DELETE ON marks", "1", mark, 2);
         db.execute_batch(&format!("{sql}PRAGMA user_version = 6; COMMIT;"))?;
     }
+    if version < 7 {
+        // Places in articles, and settings that go with the account. What the
+        // server has of them already is asked for from the start.
+        let mut sql = String::from(
+            "BEGIN;
+             ALTER TABLE articles ADD COLUMN position TEXT;
+             DELETE FROM away WHERE doc GLOB 'app:*';
+             UPDATE settings SET value = '0' WHERE key = 'sync_since';",
+        );
+        let on = "UPDATE OF position ON articles";
+        let when = "new.position IS NOT old.position";
+        sql += &note("spot", on, when, "'a' || new.id, 'place', ''", 1);
+        let setting = "'app', 'setting', new.key";
+        sql += &note("setting", "INSERT ON settings", OURS, setting, 1);
+        let on = "UPDATE OF value ON settings";
+        sql += &note("reset", on, OURS, setting, 1);
+        sql += &settings_known();
+        db.execute_batch(&format!("{sql}PRAGMA user_version = 7; COMMIT;"))?;
+    }
     let view = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -243,6 +271,15 @@ pub fn init(data: &str, cache: &str) -> Result<()> {
         cache: cache.into(),
     });
     Ok(())
+}
+
+/// Has the settings that go with the account sent, unless the server knows
+/// them: nobody remembers when they were made.
+pub fn settings_known() -> String {
+    format!(
+        "INSERT OR IGNORE INTO sync SELECT 'app', 'setting', new.key, 1, 1 FROM settings new
+            WHERE {OURS} AND EXISTS (SELECT 1 FROM settings WHERE key = 'sync_token');"
+    )
 }
 
 /// The largest book id named by a cover or download file left on disk.

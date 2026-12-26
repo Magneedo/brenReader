@@ -148,32 +148,38 @@ impl Common {
         self.sheet.is_none() && !self.chrome
     }
 
-    fn untouched(&self) -> bool {
-        !self.touched && self.sheet.is_none()
-    }
-
     pub fn moved(&mut self, ui: &Ui) {
         self.touched = true;
         self.save_at = Some(ui.now + 0.6);
     }
 
-    /// Keeps a place in a book.
-    pub fn save(&mut self, place: Value, progress: f32) {
+    /// Keeps a place in a book or article, and tells what is kept if it was
+    /// this reader's own: nothing of an article that was read to its end, it
+    /// begins at the start again.
+    pub fn save(&mut self, mut place: Value, progress: f32) -> Option<Value> {
         self.save_at = None;
         // From here on another device may have the last word.
         if !std::mem::take(&mut self.touched) {
-            return;
+            return None;
         }
-        let Some(id) = self.doc.strip_prefix('b').and_then(|id| id.parse().ok()) else {
-            return;
-        };
+        let (book, id) = self.doc.split_at_checked(1)?;
+        let (book, id) = (book == "b", id.parse().ok()?);
+        let start = number(&place, "b") + number(&place, "o") == 0;
+        if !book && (start || progress >= 0.99) {
+            place = Value::Null;
+        }
+        let kept = place.clone();
         write(
-            move || core::set_position(id, &place, progress as f64),
+            move || match book {
+                true => core::set_position(id, &place, progress as f64),
+                false => crate::feeds::set_position(id, &place),
+            },
             |app, result| match result {
                 Ok(()) => app.sync_in(60.0),
                 Err(e) => app.say(format!("Place not saved: {e}")),
             },
         );
+        Some(kept)
     }
 
     pub fn add_mark(&mut self, app: &mut App, bookmark: bool, pos: Value, text: &str, note: &str) {
@@ -641,6 +647,7 @@ fn listed(
         if count == 0 {
             return ui.empty(r, icons::TOC, empty);
         }
+        ui.rows(list, height);
         ui.scroll(list, r, all, |ui, all| {
             let from = (((r.y - all.y) / height).floor() - 1.0).max(0.0) as usize;
             let to = ((r.bottom() - all.y) / height).ceil() as usize + 1;
@@ -797,13 +804,16 @@ impl App {
         if stay {
             self.reader = Some(reader);
         } else {
-            reader.close(self, ui);
+            reader.close(self);
             ui.unfocus();
             if PAPER {
                 save("open", "");
             }
             match self.page {
-                0 => self.feeds.count(),
+                0 => {
+                    self.feeds.count();
+                    self.sync_in(10.0);
+                }
                 _ => self.library_later(),
             }
         }
@@ -828,7 +838,13 @@ impl App {
     fn open_as(&mut self, id: i64, place: Option<Value>, again: bool) {
         self.opening |= !again;
         action(
-            move || core::open(id),
+            move || {
+                let opened = core::open(id);
+                if opened.is_ok() && !again {
+                    core::opened(id);
+                }
+                opened
+            },
             move |app, result| {
                 app.opening &= again;
                 let opened = match result {
@@ -838,7 +854,7 @@ impl App {
                 let touched = place.is_some() || opened.position.is_null();
                 let place = place.unwrap_or(opened.position);
                 let doc = format!("b{}", opened.id);
-                let same = |r: &Reader| r.common.doc == doc && r.common.untouched();
+                let same = |r: &Reader| r.common.doc == doc && r.is_idle();
                 if again && !app.reader.as_ref().is_some_and(same) {
                     return;
                 }
@@ -887,6 +903,7 @@ impl App {
         let Some(mut reader) = self.reader.take() else {
             return;
         };
+        let idle = reader.is_idle();
         let Reader { common, view } = &mut reader;
         if changed.contains(&common.doc) {
             match view {
@@ -894,7 +911,7 @@ impl App {
                 View::Pages(_) => common.marks = core::marks(Some(&common.doc)).unwrap_or_default(),
             }
             let id = common.doc.strip_prefix('b').and_then(|id| id.parse().ok());
-            if let Some(id) = id.filter(|_| common.untouched()) {
+            if let Some(id) = id.filter(|_| idle) {
                 self.open_as(id, None, true);
             }
         }
@@ -907,11 +924,21 @@ impl App {
 }
 
 impl Reader {
+    /// Nobody read on, selects text or looks for a place, so it may go to
+    /// where another device is.
+    pub fn is_idle(&self) -> bool {
+        let selects = match &self.view {
+            View::Flow(flow) => flow.selects(),
+            View::Pages(pages) => pages.selects(),
+        };
+        !selects && !self.common.touched && self.common.sheet.is_none()
+    }
+
     /// Keeps the place before the reader goes away.
-    pub fn close(&mut self, app: &App, ui: &Ui) {
+    pub fn close(&mut self, app: &App) {
         let Reader { common, view } = self;
         match view {
-            View::Flow(flow) => flow.save(app, ui, common),
+            View::Flow(flow) => drop(flow.save(app, common)),
             View::Pages(pages) => pages.save(common),
         }
     }

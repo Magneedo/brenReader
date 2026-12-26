@@ -224,7 +224,9 @@ impl Page {
 impl App {
     pub fn sign_in_form(&mut self, ui: &mut Ui, r: Rect) -> f32 {
         let mut c = Column::new(r);
-        c.y += ui.title(c.rest(), "Sign in to a feed server") + 4.0;
+        if self.page == 0 {
+            c.y += ui.title(c.rest(), "Sign in to a feed server") + 4.0;
+        }
         let text = "For servers with Google Reader's interface. Use the password your server has for apps.";
         c.y += ui.paragraph(c.rest(), text, Style::new(14.0), DIM, 9) + 12.0;
         if self.page == 0 {
@@ -316,15 +318,8 @@ impl App {
             self.sidebar(ui, side);
             ui.fill(r.cut_left(BORDER), 0.0, LINE);
         }
-        self.feeds_bar(ui, r.cut_top(56.0), wide);
-        let place = r.cut_top(56.0).inset(12.0, 4.0);
-        let look = FieldLook {
-            hint: "Search articles",
-            icon: Some(icons::SEARCH),
-            ..Default::default()
-        };
-        let typed = ui.field(ui.id("query"), place, &mut self.feeds.query, look);
-        if typed == Some(Typed::Changed) {
+        self.feeds_bar(ui, r.cut_top(BAR), wide);
+        if page_search(ui, &mut r, &mut self.feeds.query, "Search articles") {
             self.feeds.load();
             ui.set_offset(ui.id("articles"), 0.0);
         }
@@ -346,8 +341,8 @@ impl App {
             let h = ui.paragraph(place, &state.join(" "), Style::new(12.0), DIM, 3);
             r.cut_top(h + 6.0);
         }
-        r.cut_top(4.0);
-        ui.fill(r.cut_top(1.0), 0.0, LINE);
+        page_line(ui, &mut r);
+        let page = &self.feeds;
         if page.rows.is_empty() {
             let text = match page.show {
                 _ if !page.query.text.is_empty() => "No matches.",
@@ -394,7 +389,6 @@ impl App {
                     .set_scope(ui, scope, Some([Show::Unread, Show::All][i]));
             }
         }
-        let style = Style::new(16.0).bold();
         let feed = match &self.feeds.scope {
             Scope::Feed(id) if self.feeds.show != Show::Starred => self.feeds.feed(id),
             _ => None,
@@ -405,21 +399,10 @@ impl App {
             (Scope::Category(name), _) => name.clone(),
             (Scope::Feed(_), _) => feed.map_or("Feed".into(), |f| f.title.clone()),
         };
-        let Some(id) = feed.map(|f| f.id.clone()) else {
-            ui.label(r, &title, style, TEXT);
-            return;
-        };
         // A feed's title opens what can be done with it.
-        let width = (ui.fonts.width(style, &title) + 36.0).min(r.w);
-        let mut place = r.cut_left(width);
-        let tap = ui.tap(ui.id("title"), place);
-        if tap.over || tap.focused {
-            let color = if tap.focused { ACCENT } else { PRESSED };
-            ui.fill(place.inset(-6.0, 4.0), 12.0, color);
-        }
-        ui.icon(place.cut_right(28.0), icons::EXPAND_MORE, 20.0, TEXT);
-        ui.label(place, &title, style, TEXT);
-        if tap.clicked {
+        let id = feed.map(|f| f.id.clone());
+        let tapped = page_title(ui, r, &title, id.is_some());
+        if let Some(id) = id.filter(|_| tapped.is_some()) {
             self.feed_menu(ui, id);
         }
     }
@@ -486,6 +469,7 @@ impl App {
         const H: f32 = 42.0;
         let starred = self.feeds.show == Show::Starred;
         let height = all.len() as f32 * H + 8.0;
+        ui.rows(ui.id("sidebar"), H);
         ui.scroll(ui.id("sidebar"), r, height, |ui, r| {
             for (i, entry) in all.into_iter().enumerate() {
                 let place = rect(r.x, r.y + 4.0 + i as f32 * H, r.w, H);
@@ -579,6 +563,7 @@ impl App {
             self.feeds.sync();
         }
         let mut open = None;
+        ui.rows(list, ROW);
         ui.scroll(list, r, count as f32 * ROW, |ui, all| {
             let first = ((r.y - all.y) / ROW) as usize;
             let last = ((r.bottom() - all.y) / ROW).ceil() as usize;
@@ -727,7 +712,7 @@ impl App {
     }
 
     fn feed_menu(&mut self, ui: &mut Ui, id: String) {
-        let full = db::setting(&format!("fulltext:{id}")).as_deref() == Some("1");
+        let full = core::is_full(&id);
         self.feeds.dialog = Some(Dialog::Feed { id, full });
         ui.again();
     }
@@ -830,10 +815,8 @@ impl App {
                         c.y += ui.paragraph(c.rest(), &host, Style::new(14.0), DIM, 1);
                     }
                     c.y += 8.0;
-                    let label = "Always load the full text";
-                    let more = "For feeds that only send a summary; also kept for reading offline.";
-                    let place = c.take(64.0);
-                    if ui.switch(ui.id("full"), place.inset(-13.0, 0.0), *full, label, more) {
+                    let place = c.take(64.0).inset(-13.0, 0.0);
+                    if full_switch(ui, place, *full) {
                         *full = !*full;
                         save(&format!("fulltext:{id}"), if *full { "1" } else { "0" });
                         ui.again();
@@ -1013,6 +996,13 @@ impl App {
         }
         ui.again();
     }
+}
+
+/// Whether a feed always loads the full text; true when that is to change.
+pub fn full_switch(ui: &mut Ui, r: Rect, on: bool) -> bool {
+    let label = "Always load the full text";
+    let more = "For feeds that only send a summary; also kept for reading offline.";
+    ui.switch(ui.id("full"), r, on, label, more)
 }
 
 fn seen_category(page: &Page, icon: &Result<char, String>) -> bool {

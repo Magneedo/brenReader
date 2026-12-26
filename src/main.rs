@@ -354,7 +354,13 @@ impl Open {
                 self.size = size;
                 self.window.request_redraw();
             }
-            WindowEvent::Focused(on) => self.voice.active(on),
+            WindowEvent::Focused(on) => {
+                self.voice.active(on);
+                if on {
+                    self.shell.back();
+                    self.window.request_redraw();
+                }
+            }
             WindowEvent::ScaleFactorChanged { .. } => self.window.request_redraw(),
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();

@@ -454,8 +454,24 @@ impl Ui {
         }
     }
 
+    /// Has a page of what scrolls end between its rows, which are this high.
+    pub fn rows(&mut self, id: Id, height: f32) {
+        self.scrolls.entry(id).or_default().row = height;
+    }
+
+    /// Where a page back and a page on lead from here.
+    pub fn leads(&mut self, id: Id, back: f32, on: f32) {
+        self.scrolls.entry(id).or_default().leads = Some((back, on));
+    }
+
     pub fn offset(&self, id: Id) -> f32 {
         self.scrolls.get(&id).map_or(0.0, |s| s.offset)
+    }
+
+    /// Where it will be once it has stopped.
+    pub fn goal(&self, id: Id) -> f32 {
+        let known = self.scrolls.get(&id);
+        known.map_or(0.0, |s| s.aim.map_or(s.offset, |aim| aim.1))
     }
 
     pub fn set_offset(&mut self, id: Id, offset: f32) {
@@ -503,20 +519,17 @@ impl Ui {
         if !mine || self.key.is_none() {
             return;
         }
-        let page = view.h * 0.9;
-        let by = if self.pressed(Key::PageDown) {
-            page
-        } else if self.pressed(Key::PageUp) {
-            -page
-        } else if self.pressed(Key::Home) {
-            f32::MIN
-        } else if self.pressed(Key::End) {
-            f32::MAX
-        } else {
+        let keys = [Key::PageDown, Key::PageUp, Key::Home, Key::End];
+        let Some(key) = keys.into_iter().find(|key| self.pressed(*key)) else {
             return;
         };
         if let Some(s) = self.scrolls.get_mut(&id) {
-            s.offset = (s.offset + by).clamp(0.0, s.max);
+            match key {
+                Key::PageDown => s.turn(1.0),
+                Key::PageUp => s.turn(-1.0),
+                Key::Home => s.offset = 0.0,
+                _ => s.offset = s.max,
+            }
             self.again = true;
         }
     }

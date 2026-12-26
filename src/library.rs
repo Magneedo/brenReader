@@ -45,6 +45,7 @@ pub enum Show {
 pub enum Sort {
     #[default]
     Recent,
+    Added,
     Title,
     Author,
     Series,
@@ -64,6 +65,48 @@ pub(crate) fn cover_path(id: i64) -> Result<PathBuf> {
     Ok(dir.join(id.to_string()))
 }
 
+const COLUMNS: &str = "id, title, author, series, description, path, remote IS NOT NULL, progress,
+    opened, finished, favorite";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+    let path: Option<String> = r.get(5)?;
+    Ok(Row {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        author: r.get(2)?,
+        series: r.get(3)?,
+        description: r.get(4)?,
+        format: path.map_or(String::new(), |p| book::extension(Path::new(&p))),
+        remote: r.get(6)?,
+        progress: r.get(7)?,
+        opened: r.get(8)?,
+        finished: r.get(9)?,
+        favorite: r.get(10)?,
+    })
+}
+
+pub fn book(id: i64) -> Result<Row> {
+    let sql = format!("SELECT {COLUMNS} FROM books WHERE id = ?");
+    Ok(view().prepare_cached(&sql)?.query_row([id], row)?)
+}
+
+/// The name of a series and the number in it: the server writes "Name [2]".
+pub fn series(text: &str) -> (&str, &str) {
+    match text.split_once(" [") {
+        Some((name, number)) => (name.trim_end(), number.trim_end_matches(']')),
+        None => (text.trim_end(), ""),
+    }
+}
+
+/// What a name is sorted by: "The Hobbit" is under H.
+pub fn filed(name: &str) -> String {
+    let name = name.to_lowercase();
+    let rest = ["the ", "an ", "a "]
+        .iter()
+        .find_map(|a| name.strip_prefix(a));
+    rest.unwrap_or(&name).to_string()
+}
+
 pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
     let mut filter = String::from(match show {
         Show::All => "1",
@@ -81,35 +124,31 @@ pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
     let series =
         "series = '', rtrim(substr(series, 1, instr(series || ' [', ' [') - 1)) COLLATE NOCASE,
         CAST(substr(series, instr(series, ' [') + 2) AS REAL), title COLLATE NOCASE";
+    // As `filed`.
+    let title = "CASE WHEN title LIKE 'the %' THEN substr(title, 5)
+                      WHEN title LIKE 'an %' THEN substr(title, 4)
+                      WHEN title LIKE 'a %' THEN substr(title, 3) ELSE title END COLLATE NOCASE";
     let order = match sort {
-        Sort::Title => "title COLLATE NOCASE".to_string(),
-        Sort::Author => format!("author COLLATE NOCASE, {series}"),
+        Sort::Title => title.to_string(),
+        Sort::Author => format!("author = '', author COLLATE NOCASE, {series}"),
         Sort::Series => series.to_string(),
         Sort::Recent => "opened DESC, added DESC, id DESC".to_string(),
+        Sort::Added => "added DESC, id DESC".to_string(),
     };
     let view = view();
     let mut stmt = view.prepare_cached(&format!(
-        "SELECT id, title, author, series, description, path, remote IS NOT NULL, progress, opened, finished, favorite
-         FROM books WHERE {filter} ORDER BY {order}"
+        "SELECT {COLUMNS} FROM books WHERE {filter} ORDER BY {order}"
     ))?;
     let values = (!query.is_empty()).then_some(query);
-    let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
-        let path: Option<String> = r.get(5)?;
-        Ok(Row {
-            id: r.get(0)?,
-            title: r.get(1)?,
-            author: r.get(2)?,
-            series: r.get(3)?,
-            description: r.get(4)?,
-            format: path.map_or(String::new(), |p| book::extension(Path::new(&p))),
-            remote: r.get(6)?,
-            progress: r.get(7)?,
-            opened: r.get(8)?,
-            finished: r.get(9)?,
-            favorite: r.get(10)?,
-        })
-    })?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values), row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The book that was read last.
+#[cfg(feature = "kobo")]
+pub fn last() -> Option<i64> {
+    let sql = "SELECT id FROM books WHERE opened > 0 ORDER BY opened DESC LIMIT 1";
+    view().query_row(sql, [], |r| r.get(0)).ok()
 }
 
 /// Adds a local file (or a folder of pictures) to the library.
@@ -290,6 +329,14 @@ pub struct Opened {
     pub engine: Engine,
 }
 
+/// Notes that somebody opened a book now.
+pub fn opened(id: i64) {
+    jobs::run(jobs::Kind::Action, move || {
+        let sql = "UPDATE books SET opened = ? WHERE id = ?";
+        let _ = db().execute(sql, params![db::now(), id]);
+    });
+}
+
 /// Opens a book in the engine for its format.
 pub fn open(id: i64) -> Result<Opened> {
     let (path, title): (Option<String>, String) =
@@ -324,10 +371,6 @@ pub fn open(id: i64) -> Result<Opened> {
     }
     let sql = "SELECT position FROM books WHERE id = ?";
     let position: Option<String> = view().query_row(sql, [id], |r| r.get(0))?;
-    jobs::run(jobs::Kind::Action, move || {
-        let sql = "UPDATE books SET opened = ? WHERE id = ?";
-        let _ = db().execute(sql, params![db::now(), id]);
-    });
     Ok(Opened {
         id,
         path,

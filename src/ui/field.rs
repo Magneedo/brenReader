@@ -10,6 +10,8 @@ pub struct Field {
     anchor: usize,
     offset: f32,
     past: Vec<(String, usize)>,
+    /// A secret that can be read, because somebody asked for that.
+    pub shown: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -43,7 +45,9 @@ impl Field {
     }
 
     pub fn set(&mut self, text: &str) {
+        let shown = self.shown;
         *self = Field::new(text);
+        self.shown = shown;
     }
 
     pub fn select_all(&mut self) {
@@ -121,6 +125,25 @@ impl Ui {
         if let Some(icon) = look.icon {
             let place = inside.cut_left(34.0);
             self.icon(rect(place.x - 2.0, place.y, 24.0, place.h), icon, 24.0, DIM);
+        }
+        let mut look = look;
+        if look.secret {
+            let mut place = inside.cut_right(36.0);
+            place.x += 8.0;
+            inside.cut_right(4.0);
+            let (icon, tip) = match f.shown {
+                true => (icons::VISIBILITY_OFF, "Hide the password"),
+                false => (icons::VISIBILITY, "Show the password"),
+            };
+            if self.scoped(id, |ui| ui.icon_tap(place, icon, tip, DIM).clicked) {
+                f.shown ^= true;
+                if active {
+                    // The keyboard goes on writing.
+                    self.focus[self.top] = Some(id);
+                }
+                self.again = true;
+            }
+            look.secret = !f.shown;
         }
         let mut result = None;
         if self.phone {

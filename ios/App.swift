@@ -388,6 +388,9 @@ final class Canvas: UIView, UITextFieldDelegate, UITextViewDelegate {
       view.becomeFirstResponder()
     }
     guard let view = field?.view else { return }
+    if let line = view as? UITextField, line.isSecureTextEntry != wanted.secret {
+      line.isSecureTextEntry = wanted.secret
+    }
     view.frame = CGRect(
       x: CGFloat(wanted.x), y: CGFloat(wanted.y), width: CGFloat(wanted.width),
       height: CGFloat(wanted.height))

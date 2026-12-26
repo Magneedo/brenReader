@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use super::feeds::{dialog_id, host};
+use super::prefs::What;
 use super::*;
 use crate::{library as core, opds};
 
@@ -67,6 +68,11 @@ fn setting(ui: &mut Ui, c: &mut Column, label: &str, more: &str, width: f32) -> 
         r.w -= width + 12.0;
     }
     let from = c.y;
+    if beside && more.is_empty() && ui.fonts.width(BODY, label) <= r.w {
+        r = c.take(40.0);
+        ui.label(r, label, BODY, TEXT);
+        return rect(r.right() - width, r.y, width, r.h);
+    }
     let mut h = ui.paragraph(r, label, BODY, TEXT, 3);
     if !more.is_empty() {
         r.y += h;
@@ -89,7 +95,9 @@ fn setting(ui: &mut Ui, c: &mut Column, label: &str, more: &str, width: f32) -> 
 }
 
 impl App {
-    pub(super) fn settings_page(&mut self, ui: &mut Ui, r: Rect) {
+    pub(super) fn settings_page(&mut self, ui: &mut Ui, mut r: Rect) {
+        page_title(ui, r.cut_top(BAR).inset(16.0, 4.0), "Settings", false);
+        ui.fill(r.cut_top(1.0), 0.0, LINE);
         ui.scroll_free(ui.id("settings"), r, |ui, r| {
             let mut c = Column::new(middle(r, 640.0).inset(16.0, 0.0));
             c.y += 16.0;
@@ -99,6 +107,7 @@ impl App {
                 self.section(ui, &mut c, "Book server", Self::server_section);
             }
             self.section(ui, &mut c, "Appearance", Self::appearance_section);
+            self.section(ui, &mut c, "Menu", Self::menu_section);
             if !ui.phone && !PAPER {
                 self.section(ui, &mut c, "Highlights", Self::export_section);
             }
@@ -372,17 +381,13 @@ impl App {
         }
         c.y += 12.0;
         let label = "Reading: theme, font, spacing and layout";
-        let (books, pages) = ("Books", "PDF and comics");
-        let first = ui.button_width(None, books);
-        let width = first + 8.0 + ui.button_width(None, pages);
-        let mut place = setting(ui, c, label, "", width);
-        if ui.button(place.cut_left(first), Kind_::Outlined, None, books) {
-            self.reading_settings(true);
+        c.y += ui.paragraph(c.rest(), label, BODY, TEXT, 3) + 8.0;
+        let mut wrap = Wrap::new(c.rest(), 40.0);
+        let kinds = ["Books", "Articles", "PDF and comics"];
+        if let Some(i) = wrap.buttons(ui, &kinds, Kind_::Outlined) {
+            self.reading_settings([What::Books, What::Articles(None), What::Pages][i].clone());
         }
-        place.cut_left(8.0);
-        if ui.button(place, Kind_::Outlined, None, pages) {
-            self.reading_settings(false);
-        }
+        c.y = wrap.bottom();
     }
 
     fn export_section(&mut self, ui: &mut Ui, c: &mut Column) {

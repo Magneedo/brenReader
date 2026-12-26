@@ -8,6 +8,9 @@ use anyhow::{Context, Result};
 use super::{path, trace};
 
 const LIGHT: &str = "/sys/class/backlight/mxc_msp430.0/brightness";
+/// Beside the power button. The kernel has it blink from the start until
+/// somebody says otherwise.
+const LAMPS: [&str; 2] = ["LED", "bd71828-green-led"];
 /// 10 is the coldest here.
 const COLOR: &str = "/sys/class/backlight/lm3630a_led/color";
 /// Kobo's version 6 gave it another name.
@@ -19,6 +22,16 @@ const WAKES: &str = "/sys/power/wakeup_count";
 fn write(name: &str, value: &str) -> Result<()> {
     trace(|| format!("{name} = {value}"));
     fs::write(path(name), value).with_context(|| name.to_string())
+}
+
+/// Has the lamp beside the power button stop blinking.
+pub fn settle() {
+    for lamp in LAMPS {
+        let name = format!("/sys/class/leds/{lamp}/brightness");
+        if fs::exists(path(&name)).unwrap_or(false) {
+            let _ = write(&name, "0");
+        }
+    }
 }
 
 /// The light as it was last set: percent, and warmth of ten, which only

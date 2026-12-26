@@ -105,6 +105,8 @@ struct Entry {
     description: String,
     series: String,
     cover: String,
+    /// When the server got it, as it writes that; or nothing.
+    added: String,
     /// Downloadable files: (media type, address).
     files: Vec<(String, String)>,
 }
@@ -188,6 +190,7 @@ fn parse(base: &str, text: &str) -> Result<Page> {
                 .join(", "),
             description: description.join("\n"),
             series,
+            added: first("available").unwrap_or_default().trim().to_string(),
             cover: if cover.is_empty() { thumbnail } else { cover },
             files,
         });
@@ -296,11 +299,13 @@ pub fn save_and_sync(settings: &[(&str, String)]) -> Result<usize> {
                 book.description,
                 book.series,
                 links,
-                book.cover
+                book.cover,
+                book.added
             ];
             let found: Option<(i64, bool)> = tx
                 .prepare_cached(
-                    "SELECT id, (title,author,description,series,links,cover) = (?2,?3,?4,?5,?6,?7)
+                    "SELECT id, (title,author,description,series,links,cover,added)
+                        = (?2,?3,?4,?5,?6,?7,coalesce(CAST(strftime('%s', ?8) AS INTEGER), added))
                  FROM books WHERE remote = ?1",
                 )?
                 .query_row(fields, |r| Ok((r.get(0)?, r.get(1)?)))
@@ -309,7 +314,8 @@ pub fn save_and_sync(settings: &[(&str, String)]) -> Result<usize> {
                 Some((_, true)) => continue,
                 Some((id, false)) => {
                     tx.prepare_cached(
-                        "UPDATE books SET title = ?2, author = ?3, description = ?4, series = ?5, links = ?6, cover = ?7
+                        "UPDATE books SET title = ?2, author = ?3, description = ?4, series = ?5, links = ?6, cover = ?7,
+                            added = coalesce(CAST(strftime('%s', ?8) AS INTEGER), added)
                          WHERE remote = ?1",
                     )?.execute(fields)?;
                     id
@@ -317,7 +323,8 @@ pub fn save_and_sync(settings: &[(&str, String)]) -> Result<usize> {
                 None => {
                     tx.prepare_cached(
                         "INSERT INTO books(remote, title, author, description, series, links, cover, added)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CAST(strftime('%s', 'now') AS INTEGER))",
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                            CAST(coalesce(strftime('%s', ?8), strftime('%s', 'now')) AS INTEGER))",
                     )?.insert(fields)?
                 }
             };
@@ -612,6 +619,7 @@ mod tests {
   <link rel="next" href="/opds/new?offset=60" type="application/atom+xml;profile=opds-catalog"/>
   <entry><title>Recently added</title><link href="/opds/new" type="application/atom+xml;profile=opds-catalog"/><id>/opds/new</id></entry>
   <entry><title>Chapterhouse:  Dune</title><id>urn:uuid:6fe5</id><author><name>Frank Herbert</name></author>
+    <dcterms:available xmlns:dcterms="http://purl.org/dc/terms/">2026-01-02T03:04:05+00:00</dcterms:available>
     <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
     SERIES: Dune [6]<br/>
     <p>The last one.</p></div></content>
@@ -644,6 +652,7 @@ mod tests {
             )
         );
         assert_eq!(e.cover, "https://books.example/opds/cover/24");
+        assert_eq!(e.added, "2026-01-02T03:04:05+00:00");
         let best = e
             .files
             .iter()

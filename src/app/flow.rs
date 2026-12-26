@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use serde_json::{Value, json};
 
 use super::feeds::{ago, dialog_id, mark};
-use super::prefs::Prefs;
+use super::prefs::{Prefs, What};
 use super::reader::{
     Act, Answers, Common, Do, Match, Reader, Sheet, View, color_of, number, open_list,
 };
@@ -114,9 +114,11 @@ pub struct Flow {
 
     /// Where the text begins on screen.
     origin: Point,
-    /// Scrolling: move to `at` first, and how far it was when last looked at.
+    /// Scrolling: move to `at` first, and how far it was when last looked at,
+    /// and how far it can be.
     settle: bool,
     offset: f32,
+    reach: f32,
     counted: f32,
     /// The opening position has been shown; before that it is not saved.
     placed: bool,
@@ -148,6 +150,29 @@ fn units(text: &str, at: usize) -> usize {
 }
 
 /// Reading time at about 230 words a minute.
+/// Where a screen back and one on lead in a column of `lines`, each with its
+/// top and height, that has a margin above. The next screen begins with the
+/// first line that was not all there; the one before ends with the last such
+/// line above.
+fn leads(lines: &[(f32, f32)], margin: f32, offset: f32, view: f32) -> (f32, f32) {
+    let top = offset - margin;
+    // What is higher than the window is seen in parts.
+    let most = view * 0.9;
+    let on = match lines.iter().find(|l| l.0 + l.1 > top + view + 0.5) {
+        Some((y, _)) if *y > top + 1.0 => *y,
+        Some(_) => top + most,
+        None => f32::MAX,
+    };
+    let above = lines.iter().take_while(|l| l.0 < top - 0.5).last();
+    let end = above.filter(|l| l.1 <= view).map_or(top, |l| l.0 + l.1);
+    let back = match lines.iter().find(|l| l.0 >= end - view - 0.5) {
+        _ if end + margin <= view + 0.5 => -margin,
+        Some((y, _)) if *y < top - 1.0 => *y,
+        _ => top - most,
+    };
+    ((back + margin).max(0.0), on + margin)
+}
+
 fn time(chars: f32) -> String {
     let minutes = (chars / 6.0 / 230.0).ceil() as usize;
     match (minutes / 60, minutes % 60) {
@@ -214,6 +239,7 @@ impl Flow {
             origin: (0.0, 0.0),
             settle: false,
             offset: 0.0,
+            reach: 0.0,
             counted: 0.0,
             placed: false,
             selection: None,
@@ -264,11 +290,12 @@ impl Flow {
         let (id, feed, asked) = (row.id, row.feed.clone(), full.is_some());
         app.runs += 1;
         self.run = app.runs | 1 << 31;
+        // Pictures asked for until now answer to nobody.
+        self.waiting = 0;
         let run = self.run;
         action(
             move || {
-                let set = || db::setting(&format!("fulltext:{feed}")).as_deref() == Some("1");
-                let full = full.unwrap_or_else(set);
+                let full = full.unwrap_or_else(|| core::is_full(&feed));
                 core::article(id, full).map(|a| (a, full))
             },
             move |app, result| {
@@ -302,6 +329,9 @@ impl Flow {
         full: bool,
         asked: bool,
     ) {
+        // Its other text is read on from where this one is left.
+        let left = asked.then(|| self.save(app, common)).flatten();
+        let place = left.unwrap_or(new.position);
         let Some(article) = &mut self.article else {
             return;
         };
@@ -348,10 +378,28 @@ impl Flow {
         self.source = Arc::new(Source::Article(Arc::new(chapter)));
         self.sizes.clear();
         self.open(0, (0, 0));
+        self.at = self.stopped(&place).unwrap_or_default();
         self.settle(&common.doc);
     }
 
+    /// Where reading an article stopped, also when that was in another version
+    /// of its text or on another device.
+    fn stopped(&self, place: &Value) -> Option<Loc> {
+        let far = match place.get("far") {
+            Some(far) => far.clone(),
+            None if place["q"].is_null() => return None,
+            None => json!({"c": 0, "f": place["f"], "q": place["q"]}),
+        };
+        let here = self.loc(place, "b", "o");
+        if place.get("far").is_none() && self.spot(here)["q"] == place["q"] {
+            return Some(here);
+        }
+        let found = words(&self.source, &self.lens).find(&far, "")?;
+        Some(self.loc(&found, "b", "o"))
+    }
+
     fn step(&mut self, app: &mut App, common: &mut Common, by: isize) {
+        self.save(app, common);
         let Some(article) = &mut self.article else {
             return;
         };
@@ -437,7 +485,22 @@ impl Flow {
     }
 
     fn paged(&self, app: &App) -> bool {
-        app.prefs.paged && self.article.is_none()
+        match self.article {
+            Some(_) => app.prefs.article_pages,
+            None => app.prefs.paged,
+        }
+    }
+
+    /// Where a screen back and one on lead in the column.
+    fn leads(&self, offset: f32, view: f32) -> (f32, f32) {
+        let lines = self.frags().iter().flat_map(|f| {
+            let text = self.laid[f.b].text.as_ref();
+            let lines = text.map_or(&[][..], |t| &t.lines[f.from..f.to]);
+            let start = lines.first().map_or(0.0, |l| l.top);
+            let lines = lines.iter().map(move |l| (f.y + l.top - start, l.height));
+            lines.chain(text.is_none().then_some((f.y, f.h)))
+        });
+        leads(&lines.collect::<Vec<_>>(), self.top, offset, view)
     }
 
     fn turn(&mut self, app: &mut App, ui: &mut Ui, common: &mut Common, step: isize) {
@@ -457,9 +520,9 @@ impl Flow {
                 return;
             }
         } else {
-            let by = Common::body(ui).h * 0.9 * step as f32;
             let list = ui.id("flow");
-            if ui.glide_to(list, ui.offset(list) + by) {
+            let (back, on) = self.leads(ui.goal(list), Common::body(ui).h);
+            if ui.glide_to(list, if step < 0 { back } else { on }) {
                 return;
             }
         }
@@ -913,22 +976,21 @@ impl Flow {
     }
 
     /// How far through the chapter.
-    fn part_read(&self, ui: &Ui) -> f32 {
+    fn part_read(&self) -> f32 {
         if self.pages.len() > 1 {
             return self.page as f32 / self.pages.len() as f32;
         }
-        let reach = ui.reach(ui.id("flow"));
-        match self.settle || reach <= 0.0 {
+        match self.settle || self.reach <= 0.0 {
             true => 1.0,
-            false => (self.offset / reach).clamp(0.0, 1.0),
+            false => (self.offset / self.reach).clamp(0.0, 1.0),
         }
     }
 
-    fn progress(&self, app: &App, ui: &Ui) -> f32 {
+    fn progress(&self, app: &App) -> f32 {
         let before: usize = self.lens.iter().take(self.c).sum();
         let shown = match self.paged(app) {
             true => (self.page + 1) as f32 / self.pages.len().max(1) as f32,
-            false => self.part_read(ui),
+            false => self.part_read(),
         };
         let len = self.lens.get(self.c).copied().unwrap_or(0) as f32;
         ((before as f32 + shown * len) / self.total()).clamp(0.0, 1.0)
@@ -948,13 +1010,13 @@ impl Flow {
         }
     }
 
-    fn status(&self, app: &App, ui: &Ui, common: &Common) -> String {
+    fn status(&self, app: &App, common: &Common) -> String {
         let one = self.lens.len() < 2;
         let mut parts = vec![];
         if !one {
             parts.push(self.title(common));
         }
-        let mut read = self.part_read(ui);
+        let mut read = self.part_read();
         if self.paged(app) {
             read = self.page as f32 / self.pages.len().max(1) as f32;
             parts.push(format!("Page {} of {}", self.page + 1, self.pages.len()));
@@ -965,7 +1027,7 @@ impl Flow {
             let what = if one { "" } else { " in chapter" };
             parts.push(format!("{left} min left{what}"));
         }
-        parts.push(format!("{:.0}%", self.progress(app, ui) * 100.0));
+        parts.push(format!("{:.0}%", self.progress(app) * 100.0));
         parts.join("  ·  ")
     }
 
@@ -986,6 +1048,7 @@ impl Flow {
     pub fn settle(&self, doc: &str) {
         let (source, lens) = (self.source.clone(), self.lens.clone());
         let doc = doc.to_string();
+        let article = doc.clone();
         action(
             move || {
                 let _ = sync::settle(&doc, &words(&source, &lens));
@@ -997,12 +1060,30 @@ impl Flow {
                 }
             },
         );
+        // An article nobody read on in goes where it was left. Asked for after
+        // the places that are still being kept.
+        write(
+            move || (crate::feeds::position(&article), article),
+            |app, (place, doc)| {
+                if let Some(r) = app.reader.as_mut().filter(|r| r.common.doc == doc)
+                    && r.is_idle()
+                    && let View::Flow(flow) = &mut r.view
+                    && let Some(at) = flow.stopped(&place).filter(|at| *at != flow.at)
+                {
+                    (flow.at, flow.part, flow.settle) = (at, None, true);
+                    flow.flash = None;
+                }
+            },
+        );
     }
 
-    pub fn save(&mut self, app: &App, ui: &Ui, common: &mut Common) {
-        if self.placed {
-            common.save(self.spot(self.at), self.progress(app, ui));
-        }
+    pub fn selects(&self) -> bool {
+        self.selection.is_some() || self.anchor.is_some()
+    }
+
+    pub fn save(&mut self, app: &App, common: &mut Common) -> Option<Value> {
+        self.placed
+            .then(|| common.save(self.spot(self.at), self.progress(app)))?
     }
 
     // --- Actions ---
@@ -1028,7 +1109,16 @@ impl Flow {
                 open_list(ui, 0.0);
                 common.sheet = Some(Sheet::Marks);
             }
-            Do::Settings => app.reading_settings(true),
+            Do::Settings => {
+                let feed = self.article.as_ref().map(|a| a.rows[a.index].feed.clone());
+                app.reading_settings(match feed {
+                    Some(feed) => {
+                        let full = core::is_full(&feed);
+                        What::Articles(Some((feed, full)))
+                    }
+                    None => What::Books,
+                });
+            }
             Do::Previous => self.step(app, common, -1),
             Do::Next => self.step(app, common, 1),
             Do::Star => {
@@ -1077,7 +1167,7 @@ impl Flow {
         let label = format!(
             "{} · {:.0}%",
             self.title(common),
-            self.progress(app, ui) * 100.0
+            self.progress(app) * 100.0
         );
         let mut place = self.spot((self.at.0, at));
         place["label"] = label.into();
@@ -1254,8 +1344,12 @@ impl Flow {
             app.prefs.size = (app.prefs.size + by as f32).clamp(12.0, 36.0);
             app.prefs.save();
         }
-        if self.article.is_none() && ui.pressed(Key::Char('v')) {
-            app.prefs.paged = !app.prefs.paged;
+        if ui.pressed(Key::Char('v')) {
+            let paged = match self.article {
+                Some(_) => &mut app.prefs.article_pages,
+                None => &mut app.prefs.paged,
+            };
+            *paged = !*paged;
             app.prefs.save();
         }
         if ui.pressed(Key::Tab) {
@@ -1287,7 +1381,7 @@ impl Flow {
             ("Esc  q", "Close"),
         ];
         if self.article.is_some() {
-            keys.retain(|k| !matches!(k.0, "[  ]" | "t" | "v"));
+            keys.retain(|k| !matches!(k.0, "[  ]" | "t"));
             let own = [
                 ("n  p", "Next / previous article"),
                 ("f", "Full text from the site"),
@@ -1310,6 +1404,11 @@ impl Flow {
         let still = self.selection.is_none() && self.flash.is_none() && self.part.is_none();
         if !self.paged(app) || self.chapter.is_none() || !self.placed || !still || !common.is_bare()
         {
+            return None;
+        }
+        let next = self.page.checked_add_signed(app.peek);
+        if self.article.is_some() && next.is_none_or(|n| n >= self.pages.len()) {
+            // Another article is read once it is opened, not before.
             return None;
         }
         let here = (self.c, self.at, self.page);
@@ -1389,6 +1488,8 @@ impl Flow {
                 };
                 ui.set_offset(list, to.min(reach));
             }
+            let (back, on) = self.leads(ui.offset(list), area.h);
+            ui.leads(list, back, on);
             let mut clicked = false;
             let area = rect(0.0, area.y, ui.width, area.h);
             ui.scroll(list, area, height, |ui, all| {
@@ -1411,7 +1512,7 @@ impl Flow {
             self.anchor = None;
         }
 
-        common.status(app, ui, &self.status(app, ui, common));
+        common.status(app, ui, &self.status(app, common));
         if common.chrome {
             stay &= self.bars(app, ui, common);
         }
@@ -1431,7 +1532,7 @@ impl Flow {
         self.answered(app, ui, common, answers);
         if let Some(at) = common.save_at {
             if ui.now >= at {
-                self.save(app, ui, common);
+                self.save(app, common);
             } else {
                 ui.wake_at(at);
             }
@@ -1466,7 +1567,9 @@ impl Flow {
 
     /// Takes over how far the column was scrolled.
     fn scrolled(&mut self, ui: &mut Ui, common: &mut Common, view: f32) {
-        let now = ui.offset(ui.id("flow"));
+        let list = ui.id("flow");
+        let now = ui.offset(list);
+        self.reach = ui.reach(list);
         if self.settle {
             self.settle = false;
             self.placed = true;
@@ -1730,7 +1833,7 @@ impl Flow {
             return true;
         }
         let mut place = Common::bottom_bar(ui);
-        let shown = self.sliding.unwrap_or_else(|| self.progress(app, ui));
+        let shown = self.sliding.unwrap_or_else(|| self.progress(app));
         let text = match self.sliding {
             Some(part) => format!("{:.0}%", part * 100.0),
             None => format!("{} left in the book", time((1.0 - shown) * self.total())),
@@ -1760,6 +1863,18 @@ impl Flow {
     }
 }
 
+impl App {
+    /// Reads the open article with its whole text, or as its feed has it.
+    pub(super) fn read_full(&mut self, full: bool) {
+        if let Some(mut reader) = self.reader.take() {
+            if let View::Flow(flow) = &mut reader.view {
+                flow.load(self, Some(full));
+            }
+            self.reader = Some(reader);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1770,6 +1885,66 @@ mod tests {
         assert_eq!(bytes(text, 3), 5);
         assert_eq!(units(text, 5), 3);
         assert_eq!(bytes(text, 99), text.len());
+    }
+
+    #[test]
+    fn every_line_is_seen_on_the_way_there_and_back() {
+        for seed in 1..200u32 {
+            // Lines, spaces and pictures of many heights; some are too high.
+            let (mut n, mut y) = (seed, 0.0);
+            let mut some = |most: u32| {
+                n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (n >> 16) % most
+            };
+            let mut lines = vec![];
+            for _ in 0..60 {
+                let h = match some(12) {
+                    0 => 40.0 + some(700) as f32,
+                    _ => 18.0 + some(9) as f32,
+                };
+                lines.push((y, h));
+                y += h + if some(4) == 0 { 14.0 } else { 0.0 };
+            }
+            let (margin, view) = (some(80) as f32, 300.0 + some(400) as f32);
+            let last = (y + 2.0 * margin - view).max(0.0);
+            // Also from where a finger left it.
+            for start in [0.0, some(3000) as f32, last] {
+                for step in [1, -1] {
+                    let mut offset = start.min(last);
+                    // How much of each line one screen or a few showed.
+                    let (first, mut seen) = (offset, vec![(offset, offset + view)]);
+                    for _ in 0..200 {
+                        let (back, on) = leads(&lines, margin, offset, view);
+                        let next = if step > 0 { on } else { back }.clamp(0.0, last);
+                        if (next - offset).abs() < 0.5 {
+                            break;
+                        }
+                        assert_eq!(next > offset, step > 0);
+                        offset = next;
+                        seen.push((offset, offset + view));
+                    }
+                    assert_eq!(offset, if step > 0 { last } else { 0.0 }, "{seed}");
+                    for (y, h) in &lines {
+                        let (from, to) = (y + margin, y + margin + h);
+                        let passed = match step {
+                            1 => from >= first,
+                            _ => to <= first + view,
+                        };
+                        let whole = seen.iter().any(|s| s.0 <= from + 1.0 && to <= s.1 + 1.0);
+                        // Without a gap, for what never fits.
+                        let mut at = from;
+                        for _ in &seen {
+                            let there = seen.iter().filter(|s| s.0 <= at + 1.0);
+                            at = there.map(|s| s.1).fold(at, f32::max);
+                        }
+                        assert!(
+                            !passed || whole || *h > view && at >= to - 1.0,
+                            "{seed} {y} {h}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

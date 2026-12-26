@@ -218,12 +218,28 @@ struct Scroll {
     moved: f64,
     /// On its way: from where, to where and since when.
     aim: Option<(f32, f32, f64)>,
+    /// The height of its rows, when they are all the same.
+    row: f32,
+    /// Where a page back and a page on lead, when it knows better.
+    leads: Option<(f32, f32)>,
 }
 
 impl Scroll {
-    /// On by nearly what is shown, so that a line is seen twice.
-    fn turn(&mut self, pages: f32) {
-        self.offset = (self.offset + self.view * 0.9 * pages).clamp(0.0, self.max);
+    /// A page on (1) or back (-1): by the rows that were all there, or by
+    /// nearly what is shown, so that a line is seen twice.
+    fn turn(&mut self, step: f32) {
+        let to = match self.leads {
+            Some((back, on)) => match step < 0.0 {
+                true => back,
+                false => on,
+            },
+            None if self.row > 0.0 => {
+                let rows = (self.view / self.row).floor().max(1.0);
+                ((self.offset / self.row).round() + rows * step) * self.row
+            }
+            None => self.offset + self.view * 0.9 * step,
+        };
+        self.offset = to.clamp(0.0, self.max);
     }
 }
 

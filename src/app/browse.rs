@@ -129,6 +129,7 @@ impl App {
                 None => {}
             }
             let height = b.entries.len() as f32 * ROW;
+            ui.rows(list, ROW);
             ui.scroll(list, r, height, |ui, all| {
                 let first = (((r.y - all.y) / ROW).floor() - 1.0).max(0.0) as usize;
                 let last = ((r.bottom() - all.y) / ROW).ceil() as usize + 1;

@@ -52,6 +52,8 @@ const AGAIN: Duration = Duration::from_secs(15);
 /// Work that goes on for longer than this under the cover is cut off.
 const LONG: Duration = Duration::from_secs(600);
 const SOON: Duration = Duration::from_millis(200);
+/// The light stays this long on the cover of the book, to see it.
+const LIT: Duration = Duration::from_secs(2);
 /// Something is shown without its pictures when they take longer than this;
 /// each time more of it is shown costs a flash.
 const PATIENCE: Duration = Duration::from_millis(700);
@@ -118,6 +120,8 @@ struct Reader {
     /// When something was shown last.
     shown: Instant,
     sleep: Sleep,
+    /// The light goes off at this time.
+    lit: Option<Instant>,
     /// When somebody last did something.
     used: Instant,
     /// Battery and Wi-Fi are looked at from time to time.
@@ -162,6 +166,7 @@ impl Reader {
             waits: None,
             shown: Instant::now(),
             sleep: Sleep::Awake,
+            lit: None,
             used: Instant::now(),
             looked: None,
             pressed: false,
@@ -211,7 +216,11 @@ impl Reader {
         self.used = Instant::now();
         let awake = self.sleep == Sleep::Awake;
         match input {
-            Input::Cover(true) if awake => self.close(),
+            Input::Cover(true) if awake => {
+                self.close();
+                // Nobody sees it.
+                self.lit = Some(self.used);
+            }
             Input::Cover(false) if !awake => self.wake(),
             Input::Power(true) if awake => self.pressed = true,
             Input::Power(true) => self.wake(),
@@ -279,7 +288,9 @@ impl Reader {
         let area = self.take().unwrap_or_else(|| self.repaint());
         let whole = self.screen.whole();
         let size = |a: Area| (a.x1 - a.x0) as i64 * (a.y1 - a.y0) as i64;
-        if self.kind == Kind::Part && size(area) * 2 > size(whole) {
+        // Letters that change on every key are no reason to flash.
+        let typing = self.shell.ui.typing();
+        if self.kind == Kind::Part && !typing && size(area) * 2 > size(whole) {
             self.kind = Kind::Page;
         }
         self.screen.show(&self.page, area, self.kind);
@@ -362,23 +373,25 @@ impl Reader {
         self.shell.close();
         jobs::finish();
         let (w, h) = (self.screen.width, self.screen.height);
-        let mut cover = vec![0xffffffff; w * h];
         let book = self.shell.app.reading();
         let picture = book.and_then(|id| {
             let picture = library::cover(id).ok()?;
             image::decode(&picture, Fit::Inside(w, h)).ok()
         });
+        trace(|| format!("cover of {book:?}, there: {}", picture.is_some()));
+        // Without one the page stays.
         if let Some(picture) = picture {
+            let mut cover = vec![0xffffffff; w * h];
             let (left, top) = ((w - picture.width) / 2, (h - picture.height) / 2);
             for (y, row) in picture.pixels.chunks_exact(picture.width).enumerate() {
                 let to = &mut cover[(top + y) * w + left..][..picture.width];
                 to.copy_from_slice(row);
             }
+            self.screen.show(&cover, self.screen.whole(), Kind::Clean);
         }
-        self.screen.show(&cover, self.screen.whole(), Kind::Clean);
-        self.light.set(0, 0);
         // The page lies there for when it wakes.
         self.screen.hide(&self.page);
+        self.lit = Some(Instant::now() + LIT);
         if self.shell.app.device.kept.wifi && sync::waits() {
             self.shell.app.sync_in(0.0);
         }
@@ -391,7 +404,7 @@ impl Reader {
         }
         self.screen.uncover(true);
         trace(|| format!("woke in {:.1} ms", start.elapsed().as_secs_f64() * 1e3));
-        self.sleep = Sleep::Awake;
+        (self.sleep, self.lit) = (Sleep::Awake, None);
         (self.used, self.looked) = (Instant::now(), None);
         self.inputs.reset();
         self.lights();
@@ -402,6 +415,13 @@ impl Reader {
     /// Goes on with falling asleep; tells when to look again.
     fn fall(&mut self) -> Option<Instant> {
         let now = Instant::now();
+        if let Some(at) = self.lit {
+            if at > now {
+                return Some(at);
+            }
+            self.lit = None;
+            self.light.set(0, 0);
+        }
         let plugged = || power::battery().is_some_and(|b| b.1);
         match self.sleep {
             Sleep::Awake => None,
@@ -514,13 +534,19 @@ impl Reader {
             }
             Some(Ask::Join(name, password)) => {
                 jobs::run(jobs::Kind::Action, move || {
-                    let joined = wifi::join(&name, &password);
+                    let joined = wifi::join(&name, password.as_deref());
                     jobs::reply(move |app: &mut App| match joined {
                         Ok(()) => {
                             app.say(format!("Connected to {name}"));
                             app.sync_in(0.0);
                         }
-                        Err(e) => app.say(e),
+                        Err(e) => {
+                            app.say(e);
+                            if password.is_none() {
+                                // It may have another one now.
+                                app.device.ask_password(name);
+                            }
+                        }
                     });
                 });
             }
@@ -549,6 +575,7 @@ impl Reader {
             }
             std::thread::sleep(SOON);
         }
+        self.light.set(0, 0);
         wifi::off();
         if how == Leave::Kobo {
             std::fs::write(path(&format!("{DATA}/once")), "")?;
@@ -714,6 +741,7 @@ fn start(files: Vec<PathBuf>) -> Result<()> {
     }));
     let _ = web::ONLINE.set(Box::new(wifi::online));
     let _ = web::CLOCK.set(power::set_clock);
+    power::settle();
     let mut reader = Reader::new(files)?;
     wifi::allow(reader.shell.app.device.kept.wifi);
     reader.run(&mut news)

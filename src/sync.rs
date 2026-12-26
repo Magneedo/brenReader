@@ -1,5 +1,6 @@
 //! One sign-in for a brenReader Server, which keeps places, marks, favorites,
-//! finished and opened books the same on every device (`server/docs/sync.md`).
+//! finished and opened books and some settings the same on every device
+//! (`server/docs/sync.md`).
 //! While somebody is signed in, triggers in the database note what changes and
 //! when; [`run`] sends that and takes over what other devices did.
 
@@ -26,6 +27,9 @@ const LETTERS: usize = 64;
 /// Whose exact places we can read. The app was called that once; places that
 /// are already on servers and devices still say so.
 const US: &str = "b-reader";
+
+/// What a change of the settings that go with the account is called here.
+pub const APP: &str = "app";
 
 /// One sync, sign-in or sign-out at a time.
 static BUSY: Mutex<()> = Mutex::new(());
@@ -164,6 +168,7 @@ fn keep(base: &str, name: &str, token: &str, feeds: Option<&str>) -> Result<()> 
                     FROM books WHERE favorite;
                  INSERT OR IGNORE INTO sync SELECT doc, 'mark', uid, created * 1000, 1 FROM marks;",
         )?;
+        tx.execute_batch(&db::settings_known())?;
     }
     Ok(tx.commit()?)
 }
@@ -214,7 +219,7 @@ pub fn run() -> Result<Vec<String>> {
     };
     let mut changed = vec![];
     sums()?;
-    come_home(&mut changed)?;
+    come_home("*", &mut changed)?;
     let mut loaded = loaded()?;
     loop {
         let since = db::setting("sync_since").and_then(|s| s.parse().ok());
@@ -405,6 +410,7 @@ struct Key {
 /// their number; without it every change would look through all of them.
 const WAITING: &str = "SELECT s.doc, s.kind, s.id, s.at, s.waiting,
         CASE WHEN s.doc GLOB 'a[0-9]*' THEN 'article:' || substr(s.doc, 2)
+             WHEN s.doc = 'app' THEN 'app:settings'
              WHEN b.remote GLOB 'urn:uuid:*' THEN 'book:' || substr(b.remote, 10)
              WHEN b.remote IS NULL AND length(b.sum) = 64 THEN 'file:' || b.sum END name
      FROM sync s LEFT JOIN books b
@@ -452,7 +458,7 @@ fn waiting() -> Result<(Vec<Key>, Vec<Value>, bool)> {
     Ok((keys, out, rest))
 }
 
-/// How something is now; None when a mark is not there.
+/// How something is now; None when a mark, article or setting is not there.
 fn value(tx: &Transaction, doc: &str, kind: &str, id: &str) -> Result<Option<Value>> {
     if kind == "mark" {
         let sql = "SELECT kind, pos, text, note FROM marks WHERE uid = ? AND doc = ?";
@@ -473,6 +479,20 @@ fn value(tx: &Transaction, doc: &str, kind: &str, id: &str) -> Result<Option<Val
             }
             out
         }));
+    }
+    if kind == "setting" {
+        let sql = "SELECT value FROM settings WHERE key = ?";
+        let row = tx.prepare_cached(sql)?.query_row([id], |r| r.get(0));
+        return Ok(row.optional()?.map(Value::String));
+    }
+    if let Some(article) = doc.strip_prefix('a') {
+        let sql = "SELECT position FROM articles WHERE id = ?";
+        let row = tx.prepare_cached(sql)?.query_row([article], |r| {
+            let place: Option<String> = r.get(0)?;
+            let place = place.and_then(|place| serde_json::from_str(&place).ok());
+            Ok(place.map_or(Value::Null, share))
+        });
+        return Ok(row.optional()?);
     }
     let sql = "SELECT position, progress, opened > 0, finished, favorite FROM books WHERE id = ?";
     let row = tx.prepare_cached(sql)?.query_row([&doc[1..]], |r| {
@@ -561,6 +581,7 @@ fn home(tx: &Transaction, name: &str) -> Result<Option<String>> {
     };
     let (sql, id) = match kind {
         "article" => return Ok(id.parse::<i64>().ok().map(|id| format!("a{id}"))),
+        "app" => return Ok((id == "settings").then(|| APP.to_string())),
         "book" => (
             "SELECT 'b' || id FROM books WHERE remote = ?",
             format!("urn:uuid:{id}"),
@@ -574,6 +595,16 @@ fn home(tx: &Transaction, name: &str) -> Result<Option<String>> {
     Ok(found.optional()?)
 }
 
+/// Keeps a change of something that is not here and may come later.
+fn park(tx: &Transaction, new: &Change) -> Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO away VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO UPDATE SET at = excluded.at, value = excluded.value WHERE excluded.at >= at",
+    )?
+    .execute(params![new.doc, new.kind, new.id, new.at, new.value.to_string()])?;
+    Ok(())
+}
+
 /// Takes over one change of another device.
 fn take(tx: &Transaction, new: &Change, again: bool, changed: &mut Vec<String>) -> Result<()> {
     let Change {
@@ -583,17 +614,15 @@ fn take(tx: &Transaction, new: &Change, again: bool, changed: &mut Vec<String>) 
         at,
         value: new_value,
     } = new;
-    if name.starts_with("article:") && kind != "mark" {
+    if match name.split_once(':') {
+        Some(("article", _)) => !matches!(&**kind, "mark" | "place"),
+        Some(("app", _)) => kind != "setting" || !db::is_ours(id),
+        _ => false,
+    } {
         return Ok(());
     }
     let Some(doc) = home(tx, name)? else {
-        // The book may come later.
-        tx.prepare_cached(
-            "INSERT INTO away VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT DO UPDATE SET at = excluded.at, value = excluded.value WHERE excluded.at >= at",
-        )?
-        .execute(params![name, kind, id, at, new_value.to_string()])?;
-        return Ok(());
+        return park(tx, new);
     };
     let sql = "SELECT at, waiting FROM sync WHERE doc = ? AND kind = ? AND id = ?";
     let row = tx.prepare_cached(sql)?.query_row([&doc, kind, id], |r| {
@@ -640,6 +669,22 @@ fn take(tx: &Transaction, new: &Change, again: bool, changed: &mut Vec<String>) 
                 )?;
             }
         }
+        "place" if doc.starts_with('a') => {
+            let place = on.then(|| receive(new_value).to_string());
+            let sql = "UPDATE articles SET position = ? WHERE id = ?";
+            if tx.execute(sql, params![place, &doc[1..]])? == 0 {
+                return park(tx, new);
+            }
+        }
+        "setting" => {
+            match new_value.as_str() {
+                Some(value) => {
+                    let sql = "INSERT OR REPLACE INTO settings VALUES (?, ?)";
+                    tx.execute(sql, [id, value])?
+                }
+                None => tx.execute("DELETE FROM settings WHERE key = ?", [id])?,
+            };
+        }
         "place" => {
             let place = on.then(|| receive(new_value).to_string());
             let all = match on {
@@ -672,17 +717,20 @@ fn take(tx: &Transaction, new: &Change, again: bool, changed: &mut Vec<String>) 
     Ok(())
 }
 
-/// Hands books that arrived what was kept for them.
-fn come_home(changed: &mut Vec<String>) -> Result<()> {
+/// Hands books and articles that arrived what was kept for them; `what` they
+/// are called like.
+pub fn come_home(what: &str, changed: &mut Vec<String>) -> Result<()> {
     let mut db = db();
     let tx = db.transaction()?;
     let found: Vec<Change> = {
         let mut stmt = tx.prepare_cached(
-            "SELECT doc, kind, id, at, value FROM away a WHERE
+            "SELECT doc, kind, id, at, value FROM away a WHERE doc GLOB ? AND (
                 EXISTS (SELECT 1 FROM books WHERE remote = 'urn:uuid:' || substr(a.doc, 6)) OR a.doc GLOB 'file:*'
-                AND EXISTS (SELECT 1 FROM books WHERE remote IS NULL AND sum = substr(a.doc, 6))",
+                AND EXISTS (SELECT 1 FROM books WHERE remote IS NULL AND sum = substr(a.doc, 6)) OR
+                a.doc GLOB 'article:*'
+                AND EXISTS (SELECT 1 FROM articles WHERE id = CAST(substr(a.doc, 9) AS INTEGER)))",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([what], |r| {
             Ok(Change {
                 doc: r.get(0)?,
                 kind: r.get(1)?,
@@ -825,7 +873,7 @@ impl Text<'_> {
     }
 
     /// Where a place of another program is, and where `words` end there.
-    fn find(&self, far: &Value, words: &str) -> Option<Value> {
+    pub fn find(&self, far: &Value, words: &str) -> Option<Value> {
         let bare = |text: &str| -> Vec<char> {
             text.chars()
                 .filter(|c| !c.is_whitespace())

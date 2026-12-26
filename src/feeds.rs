@@ -68,6 +68,8 @@ pub struct Article {
     pub chapter: Chapter,
     /// Why the full text could not be shown.
     pub error: Option<String>,
+    /// Where reading stopped, as the reader saved it.
+    pub position: Value,
 }
 
 #[derive(Clone, PartialEq, Default, Debug)]
@@ -604,6 +606,7 @@ pub fn sync() -> Result<usize> {
         .collect();
     let added = store(&missing, &unread, &starred)?;
     reconcile(subscriptions, &have, &unread, &starred)?;
+    crate::sync::come_home("article:*", &mut vec![])?;
     db::set_setting("feeds_synced", &db::now().to_string())?;
     drop(busy);
 
@@ -865,21 +868,28 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     })
 }
 
+/// Whether a feed's articles are read with their whole text.
+pub fn is_full(feed: &str) -> bool {
+    db::setting(&format!("fulltext:{feed}")).as_deref() == Some("1")
+}
+
 /// One article as reader blocks. `full` asks for the whole page's text,
 /// fetched once and kept.
 pub fn article(id: i64, full: bool) -> Result<Article> {
-    let (row, url, content, stored) = {
+    let (row, url, content, stored, position) = {
         let view = view();
         let mut stmt = view.prepare_cached(
             "SELECT a.id, a.title, a.author, a.published, a.read, a.starred, a.feed, coalesce(f.title, ''), a.excerpt, a.thumb,
-                    a.url, a.content, a.full
+                    a.url, a.content, a.full, a.position
              FROM articles a LEFT JOIN feeds f ON f.id = a.feed WHERE a.id = ?",
         )?;
         stmt.query_row([id], |r| {
-            let texts: (String, String, Option<String>) = (r.get(10)?, r.get(11)?, r.get(12)?);
-            Ok((row(r)?, texts.0, texts.1, texts.2))
+            let place: Option<String> = r.get(13)?;
+            Ok((row(r)?, r.get(10)?, r.get(11)?, r.get(12)?, place))
         })?
     };
+    let (url, content, stored): (String, String, Option<String>) = (url, content, stored);
+    let position = position.and_then(|place| serde_json::from_str(&place).ok());
     let mut error = None;
     let body = match (full, stored) {
         (true, Some(text)) => text,
@@ -901,7 +911,25 @@ pub fn article(id: i64, full: bool) -> Result<Article> {
         url,
         chapter,
         error,
+        position: position.unwrap_or_default(),
     })
+}
+
+/// Where reading the article 'a34' stopped.
+pub fn position(doc: &str) -> Value {
+    let sql = "SELECT position FROM articles WHERE id = substr(?1, 2) AND ?1 GLOB 'a*'";
+    let place: Option<String> = view().query_row(sql, [doc], |r| r.get(0)).ok().flatten();
+    place
+        .and_then(|place| serde_json::from_str(&place).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps where reading stopped; null at the start and once it was read.
+pub fn set_position(id: i64, position: &Value) -> Result<()> {
+    let position = (!position.is_null()).then(|| position.to_string());
+    db().prepare_cached("UPDATE articles SET position = ? WHERE id = ?")?
+        .execute(params![position, id])?;
+    Ok(())
 }
 
 /// Whether the article's full text is already here.

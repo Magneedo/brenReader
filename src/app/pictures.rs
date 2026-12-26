@@ -119,7 +119,7 @@ impl Pictures {
 }
 
 impl App {
-    /// A picture from the web that fills `r`; nothing while it loads.
+    /// The icon of a feed, filling `r`; nothing while it loads.
     pub fn web_picture(&mut self, ui: &mut Ui, r: Rect, url: &str, radius: f32) {
         if url.is_empty() || !ui.sees(r) {
             return;
@@ -128,8 +128,11 @@ impl App {
         let (w, h) = ui.pixels(r);
         let from = url.to_string();
         let load = move || crate::library::image(&from);
-        if let Some(picture) = self.pictures.get(url, Fit::Cover(w, h), load) {
+        let fit = Fit::Cover(w, h);
+        if let Some(picture) = self.pictures.get(url, fit, load) {
             ui.picture(r, radius, &picture);
+        } else if self.pictures.failed(url, fit) {
+            ui.icon(r, icons::RSS_FEED, r.w, DIM);
         }
     }
 }

@@ -155,8 +155,9 @@ fn plain(name: &str) -> Vec<u8> {
     out
 }
 
-/// The networks in an answer to a scan, the strongest first.
-fn found(answer: &str) -> Vec<Network> {
+/// The networks in an answer to a scan, the strongest first; `known` has those
+/// that were joined before.
+fn found(answer: &str, known: &str) -> Vec<Network> {
     let mut all: Vec<Network> = vec![];
     for line in answer.lines().skip(1) {
         let parts: Vec<&str> = line.splitn(5, '\t').collect();
@@ -174,6 +175,7 @@ fn found(answer: &str) -> Vec<Network> {
         match all.iter_mut().find(|n| n.name == name) {
             Some(n) => n.strength = n.strength.max(strength),
             None => all.push(Network {
+                known: named(known, &name).is_some(),
                 name,
                 strength,
                 locked,
@@ -184,12 +186,18 @@ fn found(answer: &str) -> Vec<Network> {
     all
 }
 
-/// A network as wpa_supplicant reads it.
-fn block(name: &str, password: &str) -> Result<String> {
+/// A name as it is written without quotes.
+fn hex(name: &str) -> String {
     let mut hex = String::new();
     for b in name.as_bytes() {
-        write!(hex, "{b:02x}")?;
+        let _ = write!(hex, "{b:02x}");
     }
+    hex
+}
+
+/// A network as wpa_supplicant reads it.
+fn block(name: &str, password: &str) -> Result<String> {
+    let hex = hex(name);
     let key = match password.len() {
         0 => "key_mgmt=NONE".to_string(),
         64 if password.bytes().all(|b| b.is_ascii_hexdigit()) => format!("psk={password}"),
@@ -214,20 +222,26 @@ fn blocks(file: &str) -> Vec<&str> {
     all
 }
 
+/// Whether a network in a file is the one of that name.
+fn is(block: &str, name: &str) -> bool {
+    let id = value(block, "ssid");
+    id.is_some_and(|id| id.eq_ignore_ascii_case(&hex(name)) || *id == *format!("\"{name}\""))
+}
+
+fn named<'a>(file: &'a str, name: &str) -> Option<&'a str> {
+    blocks(file).into_iter().find(|block| is(block, name))
+}
+
 /// `file` with a network added, or put in the place of the one of that name.
-fn with(file: &str, name: &str, password: &str) -> Result<String> {
-    let new = block(name, password)?;
-    let quoted = format!("\"{name}\"");
-    let id = value(&new, "ssid").unwrap_or_default().to_string();
+fn with(file: &str, name: &str, new: &str) -> String {
     let mut out = String::new();
     for old in blocks(file) {
-        let is = value(old, "ssid");
-        if is != Some(&*id) && is != Some(&*quoted) {
+        if !is(old, name) {
             out += old;
             out += "\n";
         }
     }
-    Ok(out + &new)
+    out + new
 }
 
 /// The file with the networks; the first time with those of the Kobo.
@@ -409,23 +423,39 @@ fn end(state: &mut State) {
 /// The networks around.
 pub fn scan() -> Result<Vec<Network>> {
     let mut state = state();
-    if let Err(e) = prepare().and_then(|file| power_on(&mut state, &file)) {
-        power_off(&mut state);
-        return Err(e);
-    }
+    let known = prepare().and_then(|file| {
+        power_on(&mut state, &file)?;
+        Ok(fs::read_to_string(&file)?)
+    });
+    let known = match known {
+        Ok(known) => known,
+        Err(e) => {
+            power_off(&mut state);
+            return Err(e);
+        }
+    };
     until(5, || ask("SCAN").ok().filter(|a| a == "OK"));
     thread::sleep(Duration::from_secs(3));
-    Ok(found(&ask("SCAN_RESULTS")?))
+    Ok(found(&ask("SCAN_RESULTS")?, &known))
 }
 
 /// Goes to a network, and remembers it once that worked: a wrong password
-/// would only be tried again and again.
-pub fn join(name: &str, password: &str) -> Result<()> {
+/// would only be tried again and again. Without a password it takes the one
+/// from before.
+pub fn join(name: &str, password: Option<&str>) -> Result<()> {
     let file = prepare()?;
-    let all = with(&fs::read_to_string(&file)?, name, password)?;
+    let known = fs::read_to_string(&file)?;
+    let one = match password {
+        Some(password) => block(name, password)?,
+        None => {
+            let known = named(&known, name).context("This network is not known.")?;
+            format!("{known}\n")
+        }
+    };
+    let all = with(&known, name, &one);
     // Alone at first, or another one that is near would do as well.
     let new = file.with_extension("new");
-    fs::write(&new, block(name, password)?)?;
+    fs::write(&new, one)?;
     let mut state = state();
     power_off(&mut state);
     let joined = up(&mut state, &new);
@@ -451,26 +481,31 @@ mod tests {
             ac\t2412\t-90\t[ESS]\tCaf\\xc3\\xa9 \\\\ \\\"1\\\"\n\
             ad\t2412\t-40\t[WPA2-EAP-CCMP][ESS]\tOffice\n\
             ae\t2412\t-40\t[ESS]\t\\x00\\x00\n";
-        let all = found(answer);
+        let all = found(answer, "network={\n\tssid=\"Home\"\n}\n");
         let told: Vec<_> = all
             .iter()
-            .map(|n| (&*n.name, n.strength, n.locked))
+            .map(|n| (&*n.name, n.strength, n.locked, n.known))
             .collect();
-        assert_eq!(told, [("Home", 96, true), ("Café \\ \"1\"", 20, false)]);
+        let open = ("Café \\ \"1\"", 20, false, false);
+        assert_eq!(told, [("Home", 96, true, true), open]);
     }
 
     #[test]
     fn keeps_networks() {
         let old = "ctrl_interface=/x\nnetwork={\n\tssid=\"Home\"\n\tpsk=\"a}b\"\n}\n\
             network={\n\tssid=\"Work\"\n\tkey_mgmt=NONE\n}\n";
-        let new = with(old, "Home", "new \"password\"").unwrap();
+        let with = |file: &str, name, password| with(file, name, &block(name, password).unwrap());
+        let new = with(old, "Home", "new \"password\"");
         let all = blocks(&new);
         assert_eq!(all.len(), 2);
         assert_eq!(value(all[0], "ssid"), Some("\"Work\""));
         assert_eq!(value(all[1], "ssid"), Some("486f6d65"));
         assert_eq!(value(all[1], "psk"), Some("\"new \"password\"\""));
+        assert_eq!(named(&new, "Home"), Some(all[1]));
+        assert_eq!(named(&new, "Work"), Some(all[0]));
+        assert_eq!(named(&new, "Other"), None);
         // Once more, under the name it has now.
-        assert_eq!(blocks(&with(&new, "Home", "").unwrap()).len(), 2);
+        assert_eq!(blocks(&with(&new, "Home", "")).len(), 2);
         assert!(block("Home", "short").is_err());
         assert!(block("Home", "a\nnetwork={x").is_err());
     }

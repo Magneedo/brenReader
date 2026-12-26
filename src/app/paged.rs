@@ -438,6 +438,10 @@ impl Paged {
         }
     }
 
+    pub fn selects(&self) -> bool {
+        self.selection.is_some()
+    }
+
     pub fn save(&mut self, common: &mut Common) {
         let place = json!({"p": self.page, "rtl": self.right_to_left});
         let progress = match self.count {
@@ -640,7 +644,7 @@ impl Paged {
                 open_list(ui, 0.0);
                 common.sheet = Some(Sheet::Marks);
             }
-            Do::Settings => app.reading_settings(false),
+            Do::Settings => app.reading_settings(super::prefs::What::Pages),
             Do::RightToLeft => {
                 self.right_to_left = !self.right_to_left;
                 common.moved(ui);

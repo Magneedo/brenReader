@@ -52,3 +52,5 @@ pub const LIGHT_MODE: char = '\u{e37a}';
 pub const WIFI: char = '\u{e6e7}';
 pub const WIFI_OFF: char = '\u{e6eb}';
 pub const BATTERY_FULL: char = '\u{e0d2}';
+pub const VISIBILITY: char = '\u{e6bd}';
+pub const VISIBILITY_OFF: char = '\u{e6be}';
