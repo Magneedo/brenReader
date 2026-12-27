@@ -416,7 +416,11 @@ pub fn search(q: &str) -> Result<Vec<Hit>> {
     let mut stmt = view.prepare_cached(
         "SELECT r.doc, r.part, r.title, r.id FROM
             (SELECT rowid, bm25(search, 8.0, 1.0) AS rank FROM search WHERE search MATCH ? ORDER BY rank LIMIT 100) s
-         JOIN search_rows r ON r.id = s.rowid ORDER BY s.rank",
+         JOIN search_rows r ON r.id = s.rowid
+         -- Not a book without a file: see `take_in` in library.rs.
+         WHERE NOT EXISTS (SELECT 1 FROM books b WHERE b.id = CAST(substr(r.doc, 2) AS INTEGER)
+            AND r.doc = 'b' || b.id AND b.path IS NULL AND b.remote IS NULL)
+         ORDER BY s.rank",
     )?;
     let rows = stmt.query_map([query], |r| {
         Ok(Hit {

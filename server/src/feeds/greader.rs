@@ -778,7 +778,7 @@ fn add(app: &Rss, user: &Arc<User>, url: &str) -> Result<Res> {
 
 fn export(app: &Rss, user: &Arc<User>) -> Result<Res> {
     let site = app.site(user.clone())?;
-    let list = share::opml(site.system.get("title").str(), &store::tree(&user.db())?, None, true, true);
+    let list = share::opml(site.system.get("title").str(), &store::tree(&user.db())?);
     let day = site.zone.date(time::now());
     let name = format!("feeds_{}-{:02}-{:02}.opml.xml", day.year, day.month, day.day);
     Ok(Res::xml("application/xml; charset=UTF-8", list).attach(&name))

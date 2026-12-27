@@ -9,8 +9,8 @@ One program with one account for everything, and everything it keeps in one fold
 - **Library.** Search, filters, shelves, uploads, details from Google Books and Open Library, merging, and conversion to KEPUB.
 - **Reading.** EPUB, KEPUB, CBZ, CBT and plain text in the browser, with highlights, notes and bookmarks; PDF and sound with the browser's own viewer and player.
 - **Feeds.** Subscriptions, folders, labels, searches, full articles, and a round for new articles every hour.
-- **To your devices.** Send a book to a device that runs brenReader for Kobo, from the book's page or for many at once. It arrives the next time the device is online, comics at the size of its screen.
-- **In step.** Places, highlights, bookmarks, favourites and finished books are the same in every browser, in brenReader's apps and, as far as it can take them, on a Kobo.
+- **To your devices.** Send a book to a device that runs brenReader, from the book's page, from another of your devices, or many at once. It arrives when that device syncs the next time; on a Kobo, comics have the size of its screen.
+- **In step.** Places, highlights, bookmarks, favorites and finished books are the same in every browser, in brenReader's apps and, as far as it can take them, on a Kobo.
 
 ## Install
 
@@ -36,7 +36,7 @@ mkdir data
 brenreader-server data 127.0.0.1:8087
 ```
 
-An empty folder gets an empty library and no feeds. Open <http://127.0.0.1:8087>; the log shows a code that lets you, and nobody else, make the first account. More accounts are under Settings → Accounts.
+An empty folder gets an empty library and no feeds. Open <http://127.0.0.1:8087>; the log shows a code that lets you, and nobody else, make the first account. More accounts are under Settings → Accounts. Without one there is only the page to sign in.
 
 The address can also be the path of a Unix socket. Without one the program listens on `127.0.0.1:8087`.
 

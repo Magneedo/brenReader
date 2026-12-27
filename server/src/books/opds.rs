@@ -1,4 +1,4 @@
-//! Catalogues for reading apps (OPDS): Atom feeds with the addresses, ids and
+//! Catalogs for reading apps (OPDS): Atom feeds with the addresses, ids and
 //! fields they always had, so that what an app remembers stays right.
 
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use crate::http::{Req, Res, Status};
 use crate::{add, util};
 
 const FEED: &str = "application/atom+xml;profile=opds-catalog";
-/// Apps know the catalogue by this.
+/// Apps know the catalog by this.
 const ID: &str = "urn:uuid:2853dacf-ed79-42f5-8e8a-a7bb3d1ae6a2";
 /// The most books in one answer to a search.
 const FOUND: i64 = 500;
@@ -60,25 +60,19 @@ fn iso(at: i64) -> String {
 }
 
 impl Books {
-    /// Who asks, by the name and password an app sends along; without them, the
-    /// guest. None: they are wrong, or there are no guests.
+    /// Who asks, by the name and password an app sends along. None: they are
+    /// wrong or missing.
     fn caller(&self, req: &Req) -> Result<Option<Me>> {
-        let set = self.settings();
         let sent = req.header("authorization").and_then(|h| h.split_once(' '));
         let sent = sent.filter(|s| s.0.eq_ignore_ascii_case("basic")).and_then(|s| util::unb64(s.1.trim()));
         let sent = sent.map(|s| String::from_utf8_lossy(&s).into_owned());
-        let guest = people::guest(&*self.db()?, &set)?;
         let Some((name, password)) = sent.as_deref().and_then(|s| s.split_once(':')) else {
-            return Ok(guest.map(|g| Me::new(g, set)));
+            return Ok(None);
         };
-        let named = people::named(&*self.db()?, name)?;
-        if named.is_some_and(|u| u.guest()) && guest.is_some() {
-            return Ok(guest.map(|g| Me::new(g, set)));
-        }
         let Some(user) = crate::server().accounts.app(req, name, password)?.map(|m| m.books) else {
             return Ok(None);
         };
-        Ok(people::user(&*self.db()?, user)?.map(|u| Me::new(u, set)))
+        Ok(people::user(&*self.db()?, user)?.map(|u| Me::new(u, self.settings())))
     }
 
     /// Everything below /opds.
@@ -182,7 +176,7 @@ impl Books {
                 books(&What { join: library::DOWNLOADS, ..ALL }, "d.n DESC")?
             }
             ["readbooks" | "unreadbooks"] => {
-                if me.user.guest() || !me.user.sees(READ) {
+                if !me.user.sees(READ) {
                     bail!(Status(403));
                 }
                 let read = library::FINISHED;
@@ -321,7 +315,7 @@ fn answer(mut xml: String) -> Res {
 fn rooms(me: &Me) -> String {
     let mut out = String::new();
     let now = iso(library::now());
-    let all = ROOMS.iter().filter(|r| me.user.sees(r.0) && (r.0 != READ || !me.user.guest()));
+    let all = ROOMS.iter().filter(|r| me.user.sees(r.0));
     for (_, path, title, words) in all.chain([&(0, "shelfindex", "Shelves", "Books by shelf")]) {
         add!(
             out,

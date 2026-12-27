@@ -364,7 +364,7 @@ impl Books {
     /// What the library knows better than the other devices of this account:
     /// finished books, and where a Kobo is.
     pub fn news(&self, account: &accounts::Me, only: Option<i64>) -> Result<Vec<Change>> {
-        let Some(me) = &self.who(Some(account))? else { return Ok(vec![]) };
+        let Some(me) = &self.who(account)? else { return Ok(vec![]) };
         let sql = "SELECT 'book:' || lower(b.uuid) AS doc, r.read_status, r.last_modified, m.last_modified,
                 m.progress_percent, m.content_source_progress_percent, m.location_value, m.location_type,
                 m.location_source, f.value, f.at, p.at, b.id, m.progress_percent NOT NULL

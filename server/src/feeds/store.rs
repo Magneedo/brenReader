@@ -454,7 +454,7 @@ pub enum Of {
     Feed(i64),
     Label(i64),
     AnyLabel,
-    /// Favourites and everything with a label.
+    /// Favorites and everything with a label.
     Kept,
 }
 
@@ -475,16 +475,14 @@ pub struct Pick<'a> {
     pub skip: i64,
     /// Articles read since this second still count as unread, 0 for none.
     pub since: i64,
-    /// Leaves out hidden feeds, whatever else is asked for.
-    pub stranger: bool,
 }
 
 impl Default for Pick<'_> {
     fn default() -> Self {
         let sort = ("id", false);
         let (of, state, query, from, min, max) = (Of::Main, 0, None, 0, 0, 0);
-        let (limit, skip, since, stranger) = (-1, 0, 0, false);
-        Pick { of, state, query, sort, then: sort, from, min, max, limit, skip, since, stranger }
+        let (limit, skip, since) = (-1, 0, 0);
+        Pick { of, state, query, sort, then: sort, from, min, max, limit, skip, since }
     }
 }
 
@@ -516,9 +514,6 @@ impl Pick<'_> {
             Of::Kept => {
                 sql.push_str("(e.is_favorite=1 OR EXISTS (SELECT 1 FROM entrytag WHERE id_entry=e.id))")
             }
-        }
-        if self.stranger {
-            add!(sql, " AND f.priority>{HIDDEN}");
         }
         let mut state = vec![];
         let mut wants = |yes: i64, no: i64, column: &str| match (self.state & yes != 0, self.state & no != 0)

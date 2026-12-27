@@ -54,6 +54,7 @@ pub enum Do {
     Full,
     Browser,
     CopyLink,
+    Unread,
     /// Light, Wi-Fi and the like.
     Device,
 }
@@ -849,7 +850,13 @@ impl App {
                 app.opening &= again;
                 let opened = match result {
                     Ok(opened) => opened,
-                    Err(e) => return app.say(e),
+                    Err(e) => {
+                        if PAPER {
+                            // Its file may be another book now.
+                            app.library.load();
+                        }
+                        return app.say(e);
+                    }
                 };
                 let touched = place.is_some() || opened.position.is_null();
                 let place = place.unwrap_or(opened.position);

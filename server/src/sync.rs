@@ -1,5 +1,5 @@
 //! What a reader's devices know about books and articles: places, marks,
-//! favourites, what is finished and what was opened, and how the apps are set.
+//! favorites, what is finished and what was opened, and how the apps are set.
 //! `docs/sync.md` describes how apps talk to it. Read and starred articles are
 //! not here: they belong to the feeds and travel through the Google Reader
 //! interface.
@@ -335,6 +335,7 @@ impl Sync {
         let takes = asked["takes"].as_array().is_some_and(|all| all.contains(&json!("send")));
         if takes && let Some(device) = accounts.takes(req)? {
             out["device"] = device.into();
+            out["devices"] = json!(accounts.takers(&me)?);
         }
         crate::server().told(&me, &taken)?;
         Ok(Res::json(&out))

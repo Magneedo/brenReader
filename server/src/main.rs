@@ -58,8 +58,10 @@ pub fn server() -> &'static Server {
     SERVER.get().expect("set before the first request")
 }
 
-const FILES: [(&str, &str, &[u8]); 2] = [
+const FILES: [(&str, &str, &[u8]); 4] = [
     ("/icon.svg", "image/svg+xml", include_bytes!("web/icon.svg")),
+    ("/favicon.ico", "image/x-icon", include_bytes!("web/books.ico")),
+    ("/robots.txt", "text/plain; charset=utf-8", b"User-agent: *\nDisallow: /\n"),
     ("/app.webmanifest", "application/manifest+json", web::MANIFEST.as_bytes()),
 ];
 
@@ -87,25 +89,24 @@ impl Server {
             None if matches!(first, "cover" | "download") && !req.is_post() => self.accounts.device(req)?,
             me => me,
         };
-        let wrong = match self.pages(req, me.as_ref(), first) {
+        if matches!(first, "sign-in" | "sign-out" | "sign-up") {
+            return web::doors(req, me.as_ref());
+        }
+        // Everything else is only for people with an account.
+        let Some(me) = me else { return Ok(web::sign_in_first(req)) };
+        let wrong = match self.pages(req, &me, first) {
             Err(e) => e,
             done => return done,
         };
         match wrong.downcast_ref::<Status>().map(|s| s.0) {
-            // Perhaps somebody with an account may.
-            Some(403) if me.is_none() => Ok(web::sign_in_first(req)),
-            Some(status) if status < 500 => Ok(web::failed(me.as_ref(), status)),
+            Some(status) if status < 500 => Ok(web::failed(Some(&me), status)),
             _ => Err(wrong),
         }
     }
 
-    fn pages(&self, req: &mut Req, me: Option<&Me>, first: &str) -> Result<Res> {
+    fn pages(&self, req: &mut Req, me: &Me, first: &str) -> Result<Res> {
         match first {
-            "" => {
-                let feeds = me.is_some() || self.feeds.system()?.get("allow_anonymous").yes();
-                Ok(Res::redirect(if feeds { web::Menu::of(me)?.start() } else { "/library" }))
-            }
-            "sign-in" | "sign-out" | "sign-up" => web::doors(req, me),
+            "" => Ok(Res::redirect(web::Menu::of(Some(me))?.start())),
             "feeds" => feeds::web::serve(req, me).map_err(|e| {
                 match format!("{e:#}").contains(feeds::query::COSTLY) {
                     true => Status(400).into(),
@@ -114,20 +115,20 @@ impl Server {
             }),
             "search" => self.search(req, me),
             "settings" => settings::serve(req, me),
-            "reading" if req.is_post() => reading::save(req, me.ok_or(Status(403))?),
+            "reading" if req.is_post() => reading::save(req, me),
             "reading.css" | "marks.js" => http::asset(req, &feeds::web::SHARED).ok_or(Status(404).into()),
             _ => self.books.pages(req, me),
         }
     }
 
     /// Books and articles with the same words.
-    fn search(&self, req: &Req, me: Option<&Me>) -> Result<Res> {
+    fn search(&self, req: &Req, me: &Me) -> Result<Res> {
         let words = req.arg("q").or(req.arg("query")).unwrap_or_default();
         let words = words.trim();
         let mut out = format!(
             "<header class=\"bar top\"><h1>Search</h1></header>\
              <form role=\"search\" class=\"find\"><label class=\"search\">{}<input type=\"search\" name=\"q\" value=\"{}\" \
-             placeholder=\"Search books and articles\" aria-label=\"Search books and articles\" maxlength=\"200\"{}></label></form>",
+             placeholder=\"Search articles and books\" aria-label=\"Search articles and books\" maxlength=\"200\"{}></label></form>",
             web::icon("search"),
             html::esc(words),
             if words.is_empty() { " autofocus" } else { "" }
@@ -137,7 +138,7 @@ impl Server {
         } else {
             let (books, articles) = (self.books.found(me, words)?, feeds::web::found(me, words, 30)?);
             if books.is_empty() && articles.is_empty() {
-                out += &web::empty("search", &format!("Nothing found for “{words}”."));
+                out += &web::empty("search", "No matches.");
             }
             out += &books;
             if !articles.is_empty() {
@@ -146,7 +147,7 @@ impl Server {
                 out += "</ul></section>";
             }
         }
-        Ok(web::page_with(me, web::At::Search, "Search", &out, "", &books::pages::FILES))
+        Ok(web::page_with(Some(me), web::At::Search, "Search", &out, "", &books::pages::FILES))
     }
 
     /// Takes in what happened here, for all devices of this account.

@@ -18,9 +18,6 @@ impl Books {
     /// What the list to pick from sends: books, or the whole list, and what to
     /// do. Deleting and merging are asked about first.
     pub fn many(&self, req: &mut Req, me: &Me) -> Result<Res> {
-        if me.user.guest() {
-            bail!(Status(403));
-        }
         let form = req.form(4 << 20, None)?;
         let own = ["do", "book", "all", "tags", "sure"];
         let look = Look(
@@ -30,7 +27,7 @@ impl Books {
         let mut books: Vec<i64> = form.all("book").filter_map(|b| b.parse().ok()).collect();
         if form.has("all") {
             let db = self.db()?;
-            let asked = Asked::read(&look, me)?;
+            let asked = Asked::read(&look)?;
             let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
             let shelf = !look.get("shelf").is_empty();
             if shelf {

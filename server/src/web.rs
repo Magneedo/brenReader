@@ -194,10 +194,6 @@ pub fn page_with(me: Option<&Me>, at: At, title: &str, body: &str, class: &str, 
         nav += "<a class=\"off skip\" href=\"#main\">Skip to the content</a><nav class=\"rail\" aria-label=\"Places\">";
         let menu = Menu::of(me).unwrap_or_else(|_| Menu::read(""));
         for (place, to, icon_name, words) in menu.shown().map(|p| PLACES[p]) {
-            let (to, icon_name, words) = match place {
-                At::Settings if me.is_none() => ("/sign-in", "person", "Sign in"),
-                _ => (to, icon_name, words),
-            };
             let on = if place == at { " aria-current=\"page\"" } else { "" };
             add!(nav, "<a href=\"{to}\"{on}><span>{}</span>{words}</a>", icon(icon_name));
         }

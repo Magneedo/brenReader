@@ -40,35 +40,19 @@ const PATIENCE: Duration = Duration::from_secs(25);
 /// may read.
 pub struct Here<'a> {
     pub app: &'static Rss,
-    pub me: Option<&'a Me>,
+    pub me: &'a Me,
     pub site: Site,
 }
 
 impl<'a> Here<'a> {
-    fn of(me: Option<&'a Me>) -> Result<Here<'a>> {
+    fn of(me: &'a Me) -> Result<Here<'a>> {
         let app = crate::server().feeds;
-        let name = match me {
-            Some(me) => me.feeds.clone(),
-            None => {
-                let system = app.system()?;
-                if !system.get("allow_anonymous").yes() {
-                    bail!(Status(403));
-                }
-                system.get("default_user").text()
-            }
-        };
-        let user = app.user(&name)?.ok_or(Status(404))?;
-        let site = Site { stranger: me.is_none(), ..app.site(user)? };
-        Ok(Here { app, me, site })
-    }
-
-    /// Only the owner may change something.
-    pub fn mine(&self) -> Result<&'a Me> {
-        self.me.ok_or(Status(403).into())
+        let user = app.user(&me.feeds)?.ok_or(Status(404))?;
+        Ok(Here { app, me, site: app.site(user)? })
     }
 
     pub fn page(&self, title: &str, body: &str) -> Res {
-        web::page_with(self.me, At::Feeds, title, body, "feeds", &FILES)
+        web::page_with(Some(self.me), At::Feeds, title, body, "feeds", &FILES)
     }
 
     /// The address of a feed's picture.
@@ -81,7 +65,7 @@ impl<'a> Here<'a> {
 }
 
 /// "/feeds…"
-pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
+pub fn serve(req: &mut Req, me: &Me) -> Result<Res> {
     if let Some(res) = http::asset(req, &FILES).or_else(|| http::asset(req, &SHARED)) {
         return Ok(res);
     }
@@ -99,13 +83,11 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
                 let id = id.parse().map_err(|_| Status(404))?;
                 let entry = store::entries(&here.site.user.db(), &[id], "''")?.pop().ok_or(Status(404))?;
                 let link = plain(entry.link());
-                here.mine()?;
                 if store::web(&link) { Ok(Res::redirect(link)) } else { bail!(Status(404)) }
             }
             _ => edit::pages(&here, req, &path),
         };
     }
-    here.mine()?;
     match path.as_slice() {
         ["read"] => read(&here, req),
         ["undo"] => {
@@ -202,8 +184,8 @@ impl Way {
             _ => {}
         }
         let mut view = View::of(&here.site, &args, tree, labels)?;
-        // What somebody searches for they may have read already.
-        if !view.search.is_empty() && args.get("show").is_empty() {
+        // What somebody starred or searches for they may have read already.
+        if (view.of == Of::Star || !view.search.is_empty()) && args.get("show").is_empty() {
             view.state |= store::READ | store::UNREAD;
         }
         Ok(view)
@@ -222,7 +204,7 @@ fn list(here: &Here, req: &Req) -> Result<Res> {
     let way = Way::of(&args);
     let since = Some(args.int("t")).filter(|t| *t > 0).unwrap_or(time::now());
     let db = here.site.user.db();
-    let (tree, labels) = (here.site.tree(&db)?, store::labels(&db)?);
+    let (tree, labels) = (store::tree(&db)?, store::labels(&db)?);
     let view = way.view(here, &args, &tree, &labels)?;
     let mut ids = Pick { limit: view.count + 1, since, ..view.pick() }.ids(&db)?;
     let more = if ids.len() as i64 > view.count { ids.pop() } else { None };
@@ -234,7 +216,7 @@ fn list(here: &Here, req: &Req) -> Result<Res> {
     let mut out = String::with_capacity(64 << 10);
     side(&mut out, here, &way, &view, &tree, &labels);
     out += "<div class=\"list\">";
-    bar(&mut out, here, &way, &view, newest);
+    bar(&mut out, &way, &view, newest);
     if args.int("undo") > 0 {
         let to = way.at("/feeds/undo", &[("at", args.get("undo"))]);
         let words = format!("{} marked as read.", articles(args.int("n")));
@@ -248,7 +230,7 @@ fn list(here: &Here, req: &Req) -> Result<Res> {
             _ if unread_only(&view) => empty("done-all", "Nothing unread."),
             _ => empty("inbox", "No articles."),
         };
-        if !feeds && here.me.is_some() {
+        if !feeds {
             out += "<p class=\"middle\"><a class=\"button main\" href=\"/feeds/add\">Add a feed</a> \
                     <a class=\"button\" href=\"/feeds/settings\">Import a list</a></p>";
         }
@@ -302,8 +284,8 @@ fn unread_only(view: &View) -> bool {
     view.state & (store::READ | store::UNREAD) == store::UNREAD
 }
 
-fn bar(out: &mut String, here: &Here, way: &Way, view: &View, newest: i64) {
-    let (name, signed) = (title(view), here.me.is_some());
+fn bar(out: &mut String, way: &Way, view: &View, newest: i64) {
+    let name = title(view);
     add!(
         out,
         "<header class=\"bar top\"><a class=\"icon small\" id=\"open\" href=\"#places\" aria-label=\"Feeds\">{}</a>",
@@ -315,7 +297,7 @@ fn bar(out: &mut String, here: &Here, way: &Way, view: &View, newest: i64) {
         Of::Label(id) => format!("/feeds/labels/{id}"),
         _ => String::new(),
     };
-    match signed && !about.is_empty() {
+    match !about.is_empty() {
         true => add!(
             out,
             "<h1 class=\"grow\"><a id=\"about\" href=\"{about}\"><span class=\"line\">{}</span>{}</a></h1>",
@@ -329,27 +311,23 @@ fn bar(out: &mut String, here: &Here, way: &Way, view: &View, newest: i64) {
         let to = |show: &str| way.with("show", show).to();
         out.push_str(&segments("Show", &[("Unread", to("unread"), only), ("All", to("all"), !only)]));
     }
-    if signed {
-        let what = match view.of {
-            _ if !view.search.is_empty() => "that match".into(),
-            Of::Feed(_) => "in this feed".to_string(),
-            Of::Main => "in every feed".into(),
-            _ => format!("in “{name}”"),
-        };
-        let ask = format!("Mark all articles {what} as read?");
-        let to = way.at("/feeds/read", &[("max", &newest.to_string())]);
-        out.push_str(&act(&to, "icon", "done-all", "Mark all read (Shift+A)", &ask));
-        out.push_str(&act(&way.at("/feeds/refresh", &[]), "icon", "sync", "Sync (r)", ""));
-    }
+    let what = match view.of {
+        _ if !view.search.is_empty() => "that match".into(),
+        Of::Feed(_) => "in this feed".to_string(),
+        Of::Main => "in every feed".into(),
+        _ => format!("in “{name}”"),
+    };
+    let ask = format!("Mark all articles {what} as read?");
+    let to = way.at("/feeds/read", &[("max", &newest.to_string())]);
+    out.push_str(&act(&to, "icon", "done-all", "Mark all read (Shift+A)", &ask));
+    out.push_str(&act(&way.at("/feeds/refresh", &[]), "icon", "sync", "Sync (r)", ""));
     let order = |up: &str, on: bool, words: &str| {
         let on = if on { " aria-current=\"true\"" } else { "" };
         format!("<a href=\"{}\"{on}>{words}</a>", esc(&way.with("sort", "").with("order", up).to()))
     };
     let mut more = order("DESC", !view.up, "Newest first") + &order("ASC", view.up, "Oldest first");
-    if signed {
-        let save = way.at("/feeds/searches/new", &[]);
-        add!(more, "<a href=\"{}\">Keep this view</a><a href=\"/feeds/manage\">Manage feeds</a>", esc(&save));
-    }
+    let save = way.at("/feeds/searches/new", &[]);
+    add!(more, "<a href=\"{}\">Keep this view</a><a href=\"/feeds/manage\">Manage feeds</a>", esc(&save));
     out.push_str(&menu("more-vert", "More", &more));
     add!(
         out,
@@ -366,8 +344,9 @@ fn bar(out: &mut String, here: &Here, way: &Way, view: &View, newest: i64) {
 fn side(out: &mut String, here: &Here, way: &Way, view: &View, tree: &[Category], labels: &[Label]) {
     let now = view.of.code();
     let state = |get: &str| {
-        // Another list keeps what is shown and starts without a search.
-        let show = way.0.iter().find(|p| p.0 == "show").map_or("", |p| p.1.as_str());
+        // Another list keeps what is shown and starts without a search; the
+        // starred ones are all shown.
+        let show = way.0.iter().find(|p| p.0 == "show" && get != "s").map_or("", |p| p.1.as_str());
         Way(vec![]).with("get", get).with("show", show).to()
     };
     let shown = |f: &&Feed| f.priority > store::HIDDEN;
@@ -403,6 +382,7 @@ fn side(out: &mut String, here: &Here, way: &Way, view: &View, tree: &[Category]
     for (get, picture, name, n, class) in &rows {
         let on = if now == *get && view.search.is_empty() { " aria-current=\"page\"" } else { "" };
         let to = state(if get == "a" { "" } else { get });
+        let n = if *n > 0 { n.to_string() } else { String::new() };
         add!(
             out,
             "<li><a class=\"{class}\" href=\"{}\"{on}>{picture}<span class=\"line\">{name}</span>\
@@ -411,23 +391,21 @@ fn side(out: &mut String, here: &Here, way: &Way, view: &View, tree: &[Category]
         );
     }
     let searches: Vec<&Val> = here.site.conf.get("queries").items().collect();
-    if here.me.is_some() {
-        for (i, q) in searches.iter().enumerate() {
-            add!(
-                out,
-                "<li><a href=\"/feeds/searches/{i}/open\">{}<span class=\"line\">{}</span></a></li>",
-                icon("filter"),
-                text(q.get("name").str())
-            );
-        }
+    for (i, q) in searches.iter().enumerate() {
         add!(
             out,
-            "<li><a href=\"/feeds/add\">{}<span class=\"line\">Add a feed</span></a></li>\
-             <li><a href=\"/feeds/manage\">{}<span class=\"line\">Manage feeds</span></a></li>",
-            icon("add"),
-            icon("tune")
+            "<li><a href=\"/feeds/searches/{i}/open\">{}<span class=\"line\">{}</span></a></li>",
+            icon("filter"),
+            text(q.get("name").str())
         );
     }
+    add!(
+        out,
+        "<li><a href=\"/feeds/add\">{}<span class=\"line\">Add a feed</span></a></li>\
+         <li><a href=\"/feeds/manage\">{}<span class=\"line\">Manage feeds</span></a></li>",
+        icon("add"),
+        icon("tune")
+    );
     out.push_str("</ul></nav>");
 }
 
@@ -552,8 +530,7 @@ const FULL: &str = "fulltext:feed/";
 /// Whether a feed's articles are shown so. Without the setting it counts
 /// whether the texts are fetched along with the feed.
 pub fn loads_full(here: &Here, feed: &Feed) -> Result<bool> {
-    let Some(me) = here.me else { return Ok(false) };
-    let kept = crate::server().sync.setting(me, &format!("{FULL}{}", feed.id))?;
+    let kept = crate::server().sync.setting(here.me, &format!("{FULL}{}", feed.id))?;
     Ok(kept.map_or(feed.attrs.get("readable").yes(), |on| on == "1"))
 }
 
@@ -590,7 +567,7 @@ fn mark(here: &Here, req: &Req) -> Result<Res> {
     let args = Args(req.args());
     let ids: Vec<i64> = args.all("id").iter().take(1000).filter_map(|id| id.parse().ok()).collect();
     if let what @ ("full" | "short") = args.get("do") {
-        load_full(here.mine()?, args.int("feed"), what == "full")?;
+        load_full(here.me, args.int("feed"), what == "full")?;
         return Ok(Res::redirect(back(&args)));
     }
     let db = here.site.user.db();
@@ -672,7 +649,7 @@ pub fn fetched(here: &Here, which: Which) -> Result<String> {
 
 /// The feeds' part of the settings: sections as `<section class="box">`.
 pub fn section(me: &Me) -> Result<String> {
-    match Here::of(Some(me)) {
+    match Here::of(me) {
         Ok(_) => Ok(edit::section()),
         Err(e) if e.downcast_ref::<Status>().is_some() => Ok(String::new()),
         Err(e) => Err(e),
@@ -680,7 +657,7 @@ pub fn section(me: &Me) -> Result<String> {
 }
 
 /// Articles for the search page, as `<li>` in its list.
-pub fn found(me: Option<&Me>, words: &str, most: i64) -> Result<String> {
+pub fn found(me: &Me, words: &str, most: i64) -> Result<String> {
     let here = match Here::of(me) {
         Ok(here) => here,
         Err(e) if e.downcast_ref::<Status>().is_none() => return Err(e),
@@ -688,8 +665,7 @@ pub fn found(me: Option<&Me>, words: &str, most: i64) -> Result<String> {
     };
     let query = view::search(&here.site, words, false)?;
     let db = here.site.user.db();
-    let stranger = here.site.stranger;
-    let pick = Pick { of: Of::Shown, query: Some(&query), limit: most, stranger, ..Pick::default() };
+    let pick = Pick { of: Of::Shown, query: Some(&query), limit: most, ..Pick::default() };
     let ids = pick.ids(&db)?;
     let entries = store::entries(&db, &ids, "''")?;
     let feeds = store::feeds(&db)?;

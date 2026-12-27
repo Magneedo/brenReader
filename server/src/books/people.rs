@@ -18,7 +18,6 @@ pub const DOWNLOAD: i64 = 2;
 pub const UPLOAD: i64 = 4;
 pub const EDIT: i64 = 8;
 pub const PASSWORD: i64 = 16;
-pub const GUEST: i64 = 32;
 pub const PUBLIC_SHELVES: i64 = 64;
 pub const DELETE: i64 = 128;
 pub const VIEW: i64 = 256;
@@ -117,10 +116,6 @@ impl User {
         bit == RECENT || self.sees & bit == bit
     }
 
-    pub fn guest(&self) -> bool {
-        self.role & GUEST != 0
-    }
-
     /// What a page remembers for this user.
     pub fn view(&self, page: &str, what: &str) -> &str {
         self.views[page][what].as_str().unwrap_or("")
@@ -135,20 +130,6 @@ pub fn user(db: &Connection, id: i64) -> Result<Option<User>> {
 pub fn users(db: &Connection) -> Result<Vec<User>> {
     let mut stmt = db.prepare_cached(&format!("SELECT {FIELDS} FROM user ORDER BY id"))?;
     Ok(stmt.query_map([], User::row)?.collect::<rusqlite::Result<_>>()?)
-}
-
-/// By name, whatever its capitals.
-pub fn named(db: &Connection, name: &str) -> Result<Option<User>> {
-    let name = name.trim().to_lowercase();
-    Ok(users(db)?.into_iter().find(|u| u.name.to_lowercase() == name))
-}
-
-/// The guest account, if visitors may look around without one of their own.
-pub fn guest(db: &Connection, set: &Settings) -> Result<Option<User>> {
-    if !set.anonymous {
-        return Ok(None);
-    }
-    Ok(users(db)?.into_iter().find(User::guest))
 }
 
 // --------------------------------------------------------------- passwords
@@ -313,16 +294,14 @@ impl Me {
 
     /// The same as part of an account.
     pub fn with(mut self, account: &crate::accounts::Me) -> Me {
-        if !self.user.guest() {
-            self.values.push((":own", Value::Integer(account.id)));
-        }
+        self.values.push((":own", Value::Integer(account.id)));
         self.account = Some(account.clone());
         self
     }
 
-    /// Everybody's guest when nobody is known: may nothing.
+    /// For what the server does by itself: sees every book and may nothing.
     pub fn nobody(set: std::sync::Arc<Settings>) -> Me {
-        Me::new(User { role: GUEST, language: "all".into(), ..User::default() }, set)
+        Me::new(User { language: "all".into(), ..User::default() }, set)
     }
 
     /// Which books this visitor may see, as a condition on `b`.

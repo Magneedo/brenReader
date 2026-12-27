@@ -4,7 +4,7 @@
 {
 const book = JSON.parse($("#book").dataset.book);
 const flows = book.how === "book" || book.how === "text";
-const look = { theme: "dark", font: "Serif", size: 18, line: 1.5, margin: 24, justify: true, paged: true, view: "single", fit: "page", ink: false, color: "yellow", ...book.look };
+const look = { theme: "dark", font: "Serif", size: 18, line: 1.5, margin: 24, justify: true, paged: true, view: "single", fit: "page", ink: false, color: "blue", ...book.look };
 const COLORS = ["blue", "yellow", "green", "pink"];
 const FONTS = { Serif: "ui-serif, Georgia, serif", Sans: "system-ui, sans-serif", Mono: "ui-monospace, monospace" };
 const main = $("#book");
@@ -473,12 +473,12 @@ slider.onchange = () => jump({ all: slider.value / 1000 });
 
 const actions = [
 	["undo", "undo", "Back to where you were", back],
-	flows && ["c", "toc", "Contents", showContents],
 	flows && ["f", "search", "Search", () => search()],
+	flows && ["c", "toc", "Contents", showContents],
 	["b", "bookmark-add", "Bookmark", toggle],
 	["m", "bookmarks", "Highlights and bookmarks", showMarks],
 	book.how === "comic" && ["r", "format-textdirection-r-to-l", "Right to left", turnRound],
-	["s", "text-format", "Reading settings", settings],
+	flows ? ["s", "text-format", "Reading settings", settings] : ["s", "tune", "Page settings", settings],
 	["w", "fullscreen", "Full screen", full],
 ].filter(Boolean);
 

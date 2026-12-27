@@ -17,11 +17,12 @@ pub const KEYS: [(&str, &str); 4] = [
     ("r", "Sync with the book server"),
 ];
 
-const SHOWS: [(Show, &str); 5] = [
+const SHOWS: [(Show, &str); 6] = [
     (Show::All, "All books"),
     (Show::Reading, "Reading"),
     (Show::Finished, "Finished"),
     (Show::Favorites, "Favorites"),
+    (Show::Unread, "Not started"),
     (Show::Offline, "Offline"),
 ];
 /// How each is kept, and what it is called. The last one is not for series.
@@ -67,6 +68,8 @@ pub struct Page {
     /// Books being downloaded.
     downloads: HashSet<i64>,
     details: Option<Row>,
+    /// Where that book can be sent.
+    devices: Vec<sync::Device>,
 }
 
 /// Puts books that come in the order of their series together.
@@ -163,7 +166,16 @@ impl Page {
             && let Ok(new) = core::book(book.id)
         {
             *book = new;
+            // A menu that is open keeps the ones that are on it.
+            if self.devices.is_empty() {
+                self.devices = sync::devices(book.id).unwrap_or_default();
+            }
         }
+    }
+
+    pub(super) fn show_details(&mut self, book: Row) {
+        self.devices = sync::devices(book.id).unwrap_or_default();
+        self.details = Some(book);
     }
 
     pub fn leave_series(&mut self) {
@@ -374,6 +386,9 @@ impl App {
         if !self.library.downloads.is_empty() {
             ui.wake_at(ui.now + 0.25);
         }
+        if ui.pulled(id) {
+            self.sync_library(false);
+        }
         let stacked = !self.library.stacks.is_empty();
         let mut open = None;
         ui.rows(id, height + GAP);
@@ -424,8 +439,9 @@ impl App {
         (place, inside)
     }
 
-    /// Two lines for the title, one for what else there is to say.
-    fn tile_words(ui: &mut Ui, tap: &Tap, mut r: Rect, title: &str, more: &str) {
+    /// Two lines for the title, one for what else there is to say, which leaves
+    /// `room` at its end. Gives where that is.
+    fn tile_words(ui: &mut Ui, tap: &Tap, mut r: Rect, title: &str, more: &str, room: f32) -> Rect {
         let shape = Shape {
             lines: 2,
             line_height: 1.2,
@@ -436,7 +452,10 @@ impl App {
         ui.draw(&title, r.x, r.y);
         r.cut_top(title.height + 1.0);
         let color = if tap.focused { TEXT } else { DIM };
-        ui.label(r.cut_top(17.0), more, Style::new(12.0), color);
+        let mut line = r.cut_top(17.0);
+        let end = line.cut_right(room);
+        ui.label(line, more, Style::new(12.0), color);
+        end
     }
 
     /// A series: the covers of others show behind the one in front.
@@ -467,7 +486,7 @@ impl App {
             _ if finished == count => format!("{count} {books}, all read"),
             _ => format!("{count} {books}, {finished} read"),
         };
-        App::tile_words(ui, &tap, words, &name, &more);
+        App::tile_words(ui, &tap, words, &name, &more, 0.0);
         tap.clicked
     }
 
@@ -476,7 +495,7 @@ impl App {
         let id = ui.id(("book", book.id));
         let tap = ui.tap(id, r);
         if tap.secondary || ui.focused() == Some(id) && ui.pressed(Key::Char('x')) {
-            self.library.details = Some(book.clone());
+            self.library.show_details(book.clone());
             ui.again();
         }
         if !ui.sees(r) {
@@ -517,7 +536,19 @@ impl App {
             Some(_) if !number.is_empty() => format!("Book {number}"),
             _ => book.author.clone(),
         };
-        App::tile_words(ui, &tap, words, &book.title, &more);
+        let end = App::tile_words(ui, &tap, words, &book.title, &more, 26.0);
+        // Larger than it looks, for fingers. The keyboard has `x`.
+        let more_at = end.inset(-6.0, -11.0);
+        let button = ui.sense(ui.id(("details", book.id)), more_at, TAP);
+        if button.over || button.down {
+            ui.fill(more_at.center(36.0, 36.0), 18.0, PRESSED);
+        }
+        ui.icon(more_at, icons::MORE_VERT, 20.0, DIM);
+        ui.tip(&button, more_at, &format!("Details of {}", book.title));
+        if button.clicked || button.secondary {
+            self.library.show_details(book);
+            ui.again();
+        }
         tap.clicked
     }
 
@@ -543,7 +574,7 @@ impl App {
         }
     }
 
-    fn book_details(&mut self, ui: &mut Ui) {
+    pub(super) fn book_details(&mut self, ui: &mut Ui) {
         let Some(book) = self.library.details.take() else {
             return;
         };
@@ -606,6 +637,27 @@ impl App {
                 let (id, favorite) = (book.id, !book.favorite);
                 self.change_book(move || core::set_favorite(id, favorite));
             }
+            if !self.library.devices.is_empty() {
+                let label = "Send to a device";
+                let place = wrap.place(ui.button_width(None, label));
+                if ui.button(place, Kind_::Outlined, None, label) {
+                    self.library.devices = sync::devices(book.id).unwrap_or_default();
+                    let item = |(value, device): (usize, &sync::Device)| match device.waits {
+                        true => MenuItem {
+                            icon: icons::CHECK,
+                            label: format!("{} · waiting", device.name),
+                            value,
+                        },
+                        false => MenuItem {
+                            icon: icons::ADD,
+                            label: device.name.clone(),
+                            value,
+                        },
+                    };
+                    let items = self.library.devices.iter().enumerate().map(item);
+                    ui.menu(dialog_id("send"), place, items.collect(), None);
+                }
+            }
             if here {
                 let label = match book.remote {
                     true => "Remove download",
@@ -618,6 +670,7 @@ impl App {
                     } else {
                         // On iOS the file is brenReader's own copy and goes too.
                         let what = match ui.phone {
+                            _ if PAPER => "Its file is deleted from the Kobo.",
                             true => "brenReader deletes its copy of the file.",
                             false => "The file itself is not deleted; its highlights and notes are kept for export.",
                         };
@@ -628,6 +681,21 @@ impl App {
             }
             wrap.bottom() - r.y
         });
+        if let Some(i) = ui.chosen(dialog_id("send"))
+            && let Some(device) = self.library.devices.get(i)
+        {
+            let on = !device.waits;
+            match sync::send(book.id, &device.id, on) {
+                Ok(()) if on => self.say(format!(
+                    "{} loads it the next time it is online.",
+                    device.name
+                )),
+                Ok(()) => self.say(format!("{} does not load it.", device.name)),
+                Err(e) => self.say(e),
+            }
+            self.library.devices = sync::devices(book.id).unwrap_or_default();
+            self.sync_in(0.0);
+        }
         if ui.chosen(dialog_id("remove")).is_some() {
             close = true;
             self.remove(&book);

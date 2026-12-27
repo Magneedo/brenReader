@@ -39,6 +39,7 @@ pub enum Show {
     Offline,
     Finished,
     Favorites,
+    Unread,
 }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
@@ -68,6 +69,11 @@ pub(crate) fn cover_path(id: i64) -> Result<PathBuf> {
 const COLUMNS: &str = "id, title, author, series, description, path, remote IS NOT NULL, progress,
     opened, finished, favorite";
 
+/// Not a local book whose file is gone from the Kobo's drive: see [`take_in`].
+const HERE: &str = "(path IS NOT NULL OR remote IS NOT NULL)";
+
+const REPLACED: &str = "a computer put another file in its place";
+
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     let path: Option<String> = r.get(5)?;
     Ok(Row {
@@ -86,7 +92,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
 }
 
 pub fn book(id: i64) -> Result<Row> {
-    let sql = format!("SELECT {COLUMNS} FROM books WHERE id = ?");
+    let sql = format!("SELECT {COLUMNS} FROM books WHERE id = ? AND {HERE}");
     Ok(view().prepare_cached(&sql)?.query_row([id], row)?)
 }
 
@@ -111,9 +117,11 @@ pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
     let mut filter = String::from(match show {
         Show::All => "1",
         Show::Offline => "path IS NOT NULL",
-        Show::Reading => "opened > 0 AND progress < 0.99 AND NOT finished",
+        // As `search.rs` of the server.
+        Show::Reading => "(opened > 0 OR position NOT NULL) AND progress < 0.99 AND NOT finished",
         Show::Finished => "finished",
         Show::Favorites => "favorite",
+        Show::Unread => "opened = 0 AND position IS NULL AND NOT finished",
     });
     let query = db::fts_query(q);
     if !query.is_empty() {
@@ -132,12 +140,13 @@ pub fn books(show: Show, sort: Sort, q: &str) -> Result<Vec<Row>> {
         Sort::Title => title.to_string(),
         Sort::Author => format!("author = '', author COLLATE NOCASE, {series}"),
         Sort::Series => series.to_string(),
-        Sort::Recent => "opened DESC, added DESC, id DESC".to_string(),
-        Sort::Added => "added DESC, id DESC".to_string(),
+        // Books that came in the same second lie in the same order everywhere.
+        Sort::Recent => format!("opened DESC, added DESC, {title}"),
+        Sort::Added => format!("added DESC, {title}"),
     };
     let view = view();
     let mut stmt = view.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM books WHERE {filter} ORDER BY {order}"
+        "SELECT {COLUMNS} FROM books WHERE {HERE} AND {filter} ORDER BY {order}"
     ))?;
     let values = (!query.is_empty()).then_some(query);
     let rows = stmt.query_map(rusqlite::params_from_iter(values), row)?;
@@ -153,15 +162,31 @@ pub fn last() -> Option<i64> {
 
 /// Adds a local file (or a folder of pictures) to the library.
 pub fn import(path: &Path) -> Result<i64> {
+    if cfg!(feature = "kobo") {
+        return Ok(take_in(path)?.0);
+    }
     let stored = db::to_stored(path);
     let known = db()
         .query_row("SELECT id FROM books WHERE path = ?", [&stored], |r| {
             r.get(0)
         })
         .optional()?;
-    if let Some(id) = known {
-        return Ok(id);
+    match known {
+        Some(id) => Ok(id),
+        None => Ok(add(path, about(path)?, "", "")?.0),
     }
+}
+
+/// What a file says about its book.
+struct About {
+    title: String,
+    author: String,
+    description: String,
+    cover: Option<Vec<u8>>,
+    text: Option<Book>,
+}
+
+fn about(path: &Path) -> Result<About> {
     let extension = book::extension(path);
     let mut text = None;
     let (title, author, description, cover) = if is_comic(path) {
@@ -185,38 +210,238 @@ pub fn import(path: &Path) -> Result<i64> {
         }
         false => title,
     };
+    Ok(About {
+        title,
+        author,
+        description,
+        cover,
+        text,
+    })
+}
+
+/// Gives the file a new book, if it has none yet, and says whether it did.
+/// `sum` and `was`: its SHA-256 and [`stamp`], on a Kobo.
+fn add(path: &Path, about: About, sum: &str, was: &str) -> Result<(i64, bool)> {
+    let (title, author, description) = (about.title, about.author, about.description);
+    let stored = db::to_stored(path);
     let id = {
-        let db = db();
-        db.execute(
-            "INSERT INTO books(title, author, description, series, links, cover, path, added) VALUES (?, ?, ?, '', '[]', '', ?, ?)",
-            params![title, author, description, stored, db::now()],
+        let mut db = db();
+        let tx = db.transaction()?;
+        let sql = "SELECT id FROM books WHERE path = ?";
+        let known = tx.query_row(sql, [&stored], |r| r.get(0)).optional()?;
+        if let Some(id) = known {
+            return Ok((id, false));
+        }
+        tx.execute(
+            "INSERT INTO books(title, author, description, series, links, cover, path, added, sum) VALUES (?, ?, ?, '', '[]', '', ?, ?, ?)",
+            params![title, author, description, stored, db::now(), sum],
         )?;
-        let id = db.last_insert_rowid();
+        let id = tx.last_insert_rowid();
         let body = format!("{author} {description}");
-        db::index(&db, &format!("b{id}"), "", &title, &body)?;
+        db::index(&tx, &format!("b{id}"), "", &title, &body)?;
+        if !was.is_empty() {
+            keep_stamp(&tx, id, was)?;
+        }
+        tx.commit()?;
         id
     };
-    if let Some(cover) = cover {
+    if let Some(cover) = about.cover {
         std::fs::write(cover_path(id)?, cover)?;
     }
-    if let Some(book) = text {
+    if let Some(book) = about.text {
         remember(id, path, Arc::new(book));
     }
-    Ok(id)
+    Ok((id, true))
+}
+
+/// The settings have size and time of a book's file on the Kobo as "file:" and
+/// the book's number, so that not every start has to read all of them.
+fn keep_stamp(db: &rusqlite::Connection, id: i64, was: &str) -> Result<()> {
+    let sql = "INSERT OR REPLACE INTO settings VALUES ('file:' || ?, ?)";
+    db.execute(sql, params![id, was])?;
+    Ok(())
+}
+
+/// Finds or makes the book that is in this file on the Kobo now, and says
+/// whether it was not there before. A computer may put another file in the place
+/// of one. A book is its contents, not its name: the one that was there keeps
+/// its place, marks and all that waits to be sent, without a file and out of
+/// sight, until a file with the same contents turns up anywhere.
+fn take_in(path: &Path) -> Result<(i64, bool)> {
+    let (was, sum) = (stamp(path).unwrap_or_default(), sync::sha256(path)?);
+    let stored = db::to_stored(path);
+    let same: Vec<(i64, Option<String>)> = {
+        let view = view();
+        let mut stmt = view.prepare(
+            "SELECT id, path FROM books WHERE remote IS NULL AND sum = ? AND path IS NOT ?
+             ORDER BY path IS NOT NULL, opened DESC, id",
+        )?;
+        let rows = stmt.query_map([&sum, &stored], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    // Not one of which this is only another copy.
+    let lost = same.into_iter().find(|(_, old)| {
+        let old = old.as_ref().map(|old| db::from_stored(old));
+        old.is_none_or(|old| !old.exists() || sync::sha256(&old).is_ok_and(|now| now != sum))
+    });
+    let back = {
+        let mut db = db();
+        let tx = db.transaction()?;
+        let sql = "SELECT id, sum IN ('', ?2) FROM books WHERE path = ?1 AND remote IS NULL";
+        let here = tx.query_row(sql, [&stored, &sum], |r| Ok((r.get(0)?, r.get(1)?)));
+        match here.optional()? {
+            Some((id, true)) => {
+                tx.execute("UPDATE books SET sum = ? WHERE id = ?", params![sum, id])?;
+                keep_stamp(&tx, id, &was)?;
+                tx.commit()?;
+                return Ok((id, false));
+            }
+            Some((id, _)) => {
+                tx.execute("UPDATE books SET path = NULL WHERE id = ?", [id])?;
+            }
+            None => {}
+        }
+        let mut back = None;
+        if let Some((id, old)) = lost {
+            let sql = "UPDATE books SET path = ? WHERE id = ? AND path IS ?";
+            if tx.execute(sql, params![stored, id, old])? > 0 {
+                keep_stamp(&tx, id, &was)?;
+                back = Some((id, old));
+            }
+        }
+        tx.commit()?;
+        back
+    };
+    let Some((id, old)) = back else {
+        return add(path, about(path)?, &sum, &was);
+    };
+    // The file at its old place is another one now.
+    if let Some(old) = old.map(|old| db::from_stored(&old))
+        && old.exists()
+    {
+        let _ = take_in(&old);
+    }
+    Ok((id, true))
+}
+
+/// The file of a local book on the Kobo. Another one in its place may have the
+/// same size and time, so it is read before anything is done with it, and taken
+/// in as the book that it is.
+fn own(id: i64) -> Result<PathBuf> {
+    for _ in 0..2 {
+        let sql = "SELECT path, sum FROM books WHERE id = ?";
+        let row = view().query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)));
+        let (Some(path), sum): (Option<String>, String) = row? else {
+            break;
+        };
+        let path = db::from_stored(&path);
+        if sync::sha256(&path).context("its file cannot be read")? == sum {
+            return Ok(path);
+        }
+        // Whatever comes of it: the next look at the row tells.
+        let _ = take_in(&path);
+    }
+    bail!(REPLACED)
+}
+
+/// Takes in the files a computer put on the Kobo's drive. Says how many books
+/// came, and what is wrong with other files, which are left alone from then on.
+/// One with the size and time it had is not read, but where it may be a book
+/// that lost its file.
+#[cfg(feature = "kobo")]
+pub fn import_all(drive: &Path) -> Result<(usize, Vec<String>)> {
+    use std::collections::{HashMap, HashSet};
+    let size = |was: &str| was.split('-').next().unwrap_or_default().to_string();
+    let (mut known, mut lost) = (HashMap::new(), HashSet::new());
+    {
+        let view = view();
+        let mut stmt = view.prepare(
+            "SELECT path, coalesce(value, '') FROM books LEFT JOIN settings ON key = 'file:' || id
+             WHERE remote IS NULL",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let (path, was): (Option<String>, String) = (r.get(0)?, r.get(1)?);
+            match path {
+                Some(path) => {
+                    known.insert(path, was);
+                }
+                None => {
+                    lost.insert(size(&was));
+                }
+            }
+        }
+    }
+    let mut bad = db::setting("unreadable").unwrap_or_default();
+    let (mut added, mut wrong) = (0, vec![]);
+    let mut folders = vec![drive.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let (path, name) = (file.path(), file.file_name());
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || path == drive.join("fonts") {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let extension = book::extension(&path);
+            // No other archives: an update of brenReader is one too.
+            let others = ["pdf", "xps", "oxps", "cbz", "cbr", "cb7", "cbt"];
+            if !book::is_flow(&extension) && !others.contains(&&*extension) {
+                continue;
+            }
+            let was = stamp(&path).unwrap_or_default();
+            let this = format!("{was} {}\n", path.display());
+            let is_bad = bad.contains(&this);
+            let seen = is_bad || known.get(&db::to_stored(&path)) == Some(&was);
+            if seen && !lost.contains(&size(&was)) {
+                continue;
+            }
+            match take_in(&path) {
+                Ok((_, new)) => added += new as usize,
+                Err(_) if is_bad => {}
+                Err(e) => {
+                    wrong.push(format!("{name}: {e}"));
+                    bad += &this;
+                }
+            }
+        }
+    }
+    if !wrong.is_empty() {
+        db::set_setting("unreadable", &bad)?;
+    }
+    Ok((added, wrong))
 }
 
 /// Removes a download (the catalog entry stays) or a local book's entry.
-/// Files outside the app's folder are never deleted.
+/// Files outside the app's folder are never deleted, but on a Kobo, where they
+/// would come back; one that a computer put in its place stays there too.
 pub fn remove(id: i64) -> Result<()> {
-    let db = db();
-    let (path, remote): (Option<String>, bool) = db.query_row(
+    let (path, remote): (Option<String>, bool) = view().query_row(
         "SELECT path, remote IS NOT NULL FROM books WHERE id = ?",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if let Some(path) = path.filter(|p| Path::new(p).is_relative()) {
-        let _ = std::fs::remove_file(db::from_stored(&path));
+    if cfg!(feature = "kobo") && !remote && path.is_none() {
+        // Its details were still open. What it has waits for its file.
+        bail!(REPLACED);
     }
+    let ours = |p: &String| cfg!(feature = "kobo") || Path::new(p).is_relative();
+    if let Some(path) = path.filter(ours) {
+        let mut path = db::from_stored(&path);
+        if cfg!(feature = "kobo") && !remote && path.exists() {
+            path = own(id)?;
+        }
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).context("its file cannot be deleted");
+            }
+            _ => {}
+        }
+    }
+    let db = db();
     db.execute(
         "DELETE FROM search_rows WHERE doc = ? AND part != ''",
         [format!("b{id}")],
@@ -234,6 +459,7 @@ pub fn remove(id: i64) -> Result<()> {
         )?;
         db.execute("DELETE FROM books WHERE id = ?", [id])?;
         db.execute("DELETE FROM search_rows WHERE doc = ?", [format!("b{id}")])?;
+        db.execute("DELETE FROM settings WHERE key = 'file:' || ?", [id])?;
         let _ = std::fs::remove_file(cover_path(id)?);
     }
     Ok(())
@@ -339,13 +565,21 @@ pub fn opened(id: i64) {
 
 /// Opens a book in the engine for its format.
 pub fn open(id: i64) -> Result<Opened> {
-    let (path, title): (Option<String>, String) =
-        view().query_row("SELECT path, title FROM books WHERE id = ?", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
-    let path = db::from_stored(&path.context("the book is not downloaded")?);
+    let (path, title, remote): (Option<String>, String, bool) = view().query_row(
+        "SELECT path, title, remote IS NOT NULL FROM books WHERE id = ?",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let why = match remote {
+        true => "the book is not downloaded",
+        false => REPLACED,
+    };
+    let mut path = db::from_stored(&path.context(why)?);
     if !path.exists() {
         bail!("the file is gone: {}", path.display());
+    }
+    if cfg!(feature = "kobo") && !remote {
+        path = own(id)?;
     }
     let engine = if is_comic(&path) {
         Engine::Comic(Arc::new(comic::open(&path)?))
@@ -708,6 +942,142 @@ mod tests {
         let text = std::fs::read_to_string(&new).unwrap();
         assert!(text.starts_with(&format!("<!-- brenReader export: {owner}:b7 -->\n# Dune\n")));
         assert!(!old.exists() && copy.exists() && other.exists());
+        #[cfg(feature = "kobo")]
+        a_computer_changes_files(&home.join("drive"));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Each book keeps what is its own whatever files a computer puts where,
+    /// and only its own file is ever opened or deleted.
+    #[cfg(feature = "kobo")]
+    fn a_computer_changes_files(drive: &Path) {
+        let file = |name: &str| drive.join("Books").join(name);
+        std::fs::create_dir_all(file("")).unwrap();
+        // All as large as each other when the titles are.
+        let put = |name: &str, title: &str, at: u64| {
+            let page = format!(
+                "<FictionBook><description><title-info><book-title>{title}</book-title></title-info></description>
+                 <body><section><p>{title}</p></section></body></FictionBook>"
+            );
+            std::fs::write(file(name), page).unwrap();
+            touch(&file(name), at);
+        };
+        fn touch(path: &Path, at: u64) {
+            let file = std::fs::File::options().append(true).open(path).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+            file.set_modified(at).unwrap();
+        }
+        let scan = || import_all(drive).unwrap();
+        let all = |q: &str| -> Vec<(i64, String)> {
+            let books = books(Show::All, Sort::Title, q).unwrap();
+            books.into_iter().map(|b| (b.id, b.title)).collect()
+        };
+        let id = |title: &str| all("").into_iter().find(|b| b.1 == title).unwrap().0;
+        let place =
+            |id| -> (Value, f64) { (open(id).unwrap().position, book(id).unwrap().progress) };
+        let sum = |name: &str| sync::sha256(&file(name)).unwrap();
+        // What waits to be sent, by the contents it is about.
+        let untold = |sum: &str| -> Vec<Value> {
+            let mut all = sync::untold();
+            all.retain(|one| one["doc"] == format!("file:{sum}"));
+            all
+        };
+        let old = 1_700_000_000;
+
+        db::set_setting("sync_token", "none").unwrap();
+        put("a.fb2", "Alpha", old);
+        assert_eq!(scan(), (1, vec![]));
+        assert_eq!(scan(), (0, vec![]));
+        let (alpha, sum_a) = (id("Alpha"), sum("a.fb2"));
+        let at = serde_json::json!({"c": 0, "b": 0, "o": 2});
+        set_position(alpha, &at, 0.45).unwrap();
+        set_favorite(alpha, true).unwrap();
+        mark_add(&format!("b{alpha}"), true, &at, "", "mine").unwrap();
+        let waits = untold(&sum_a);
+        assert_eq!(waits.len(), 3);
+        // The same file once more, with another time.
+        touch(&file("a.fb2"), old + 10);
+        assert_eq!(scan(), (0, vec![]));
+        assert_eq!(all(""), [(alpha, "Alpha".into())]);
+
+        // Another one of the same size and time: a scan does not read it, but
+        // opening does, as the start does before it scans.
+        put("a.fb2", "Bravo", old + 10);
+        let sum_b = sum("a.fb2");
+        assert_eq!(scan(), (0, vec![]));
+        assert!(open(alpha).is_err());
+        let bravo = id("Bravo");
+        assert_eq!(all(""), [(bravo, "Bravo".into())]);
+        assert_eq!(all("alpha"), []);
+        assert!(db::search("alpha").unwrap().is_empty());
+        assert_eq!(db::search("bravo").unwrap().len(), 1);
+        assert_eq!(open(bravo).unwrap().title, "Bravo");
+        assert_eq!(place(bravo), (Value::Null, 0.0));
+        assert!(open(alpha).is_err() && book(alpha).is_err());
+        // Nor does it go by details that were still open.
+        assert!(remove(alpha).is_err() && file("a.fb2").exists());
+        // What each has to send goes under its own name.
+        set_position(bravo, &at, 0.8).unwrap();
+        assert_eq!(untold(&sum_a), waits);
+        let told = untold(&sum_b);
+        assert_eq!((told.len(), &told[0]["value"]["all"]), (1, &0.8.into()));
+
+        // The first contents come back, at the same size and time again.
+        put("a.fb2", "Alpha", old + 10);
+        assert_eq!(scan(), (1, vec![]));
+        assert_eq!(all(""), [(alpha, "Alpha".into())]);
+        assert_eq!(place(alpha), (at.clone(), 0.45));
+        assert!(book(alpha).unwrap().favorite);
+        assert_eq!(marks(Some(&format!("b{alpha}"))).unwrap().len(), 1);
+        assert_eq!((untold(&sum_a), untold(&sum_b)), (waits.clone(), told));
+
+        // Deleting reads it too, and leaves the other one alone.
+        put("a.fb2", "Bravo", old + 10);
+        assert!(remove(alpha).is_err() && file("a.fb2").exists());
+        assert_eq!(all(""), [(bravo, "Bravo".into())]);
+        assert_eq!(place(bravo).1, 0.8);
+
+        // Something that is no book, in the end with the name, size and time
+        // of the one that was there.
+        std::fs::write(file("a.fb2"), "x").unwrap();
+        assert_eq!(scan().1.len(), 1);
+        assert_eq!((all(""), scan()), (vec![], (0, vec![])));
+        put("a.fb2", "Bravo", old);
+        let page = std::fs::read(file("a.fb2")).unwrap();
+        std::fs::write(file("a.fb2"), vec![b'x'; page.len()]).unwrap();
+        touch(&file("a.fb2"), old);
+        assert_eq!(scan().1.len(), 1);
+        assert_eq!(scan(), (0, vec![]));
+        put("a.fb2", "Bravo", old);
+        assert_eq!(scan(), (1, vec![]));
+        assert_eq!(all(""), [(bravo, "Bravo".into())]);
+
+        // Alpha under another name, then both files change places unseen.
+        put("b.fb2", "Alpha", old);
+        assert_eq!(scan(), (1, vec![]));
+        assert_eq!(place(alpha), (at.clone(), 0.45));
+        put("a.fb2", "Alpha", old);
+        put("b.fb2", "Bravo", old);
+        assert_eq!(place(alpha), (at.clone(), 0.45));
+        assert_eq!(open(alpha).unwrap().path, file("a.fb2"));
+        assert_eq!(open(bravo).unwrap().path, file("b.fb2"));
+        assert_eq!(all("").len(), 2);
+        // A file that only moved takes its book along; a copy is another one.
+        std::fs::rename(file("a.fb2"), file("c.fb2")).unwrap();
+        assert_eq!(scan(), (1, vec![]));
+        assert_eq!(open(alpha).unwrap().path, file("c.fb2"));
+        std::fs::copy(file("c.fb2"), file("d.fb2")).unwrap();
+        assert_eq!(scan(), (1, vec![]));
+        assert_eq!(open(alpha).unwrap().path, file("c.fb2"));
+        assert_eq!(all("").len(), 3);
+        assert_eq!(untold(&sum_a), waits);
+
+        // Its own file does go.
+        remove(alpha).unwrap();
+        assert!(!file("c.fb2").exists() && file("d.fb2").exists() && file("b.fb2").exists());
+        assert_eq!(db::setting(&format!("file:{alpha}")), None);
+        assert_eq!(scan(), (0, vec![]));
+        db().execute("DELETE FROM settings WHERE key = 'sync_token'", [])
+            .unwrap();
     }
 }

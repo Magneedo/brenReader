@@ -398,6 +398,23 @@ pub fn list_line(content: &str, full: &str, url: &str) -> (String, String) {
     (excerpt, thumb.unwrap_or_default())
 }
 
+/// Servers with Google Reader's interface send some signs as their wide forms:
+/// "＆" in "R＆D". Chinese, Japanese and Korean have wide marks of their own.
+fn narrow(name: &str) -> String {
+    let own = name.contains(|c| matches!(c, '\u{2e80}'..='\u{ff00}'));
+    let sign = |c| match c {
+        '＆' | '＜' | '＞' => true,
+        '？' | '＼' | '／' | '，' | '；' => !own,
+        _ => false,
+    };
+    // Both forms lie in the same order.
+    let all = name.chars().map(|c| match sign(c) {
+        true => (c as u32 - 0xfee0) as u8 as char,
+        false => c,
+    });
+    all.collect()
+}
+
 /// The server's write token.
 fn token() -> Result<String> {
     let token = call("token", &[], None)?;
@@ -555,8 +572,8 @@ fn fetch_articles(chunk: &[i64]) -> Result<Vec<Fresh>> {
         Ok(Fresh {
             id,
             feed: item.origin.and_then(|o| o.stream_id).unwrap_or_default(),
-            title: plain(&item.title.unwrap_or_default()).trim().to_string(),
-            author: item.author.unwrap_or_default(),
+            title: narrow(plain(&item.title.unwrap_or_default()).trim()),
+            author: narrow(&item.author.unwrap_or_default()),
             published: item.published.unwrap_or(0),
             body: plain(&content),
             line: list_line(&content, "", &url),
@@ -703,7 +720,7 @@ fn reconcile(
             "INSERT OR REPLACE INTO feeds(id, title, url, site, category, icon) VALUES (?, ?, ?, ?, ?, ?)",
             params![
                 s["id"].as_str().unwrap_or(""),
-                plain(s["title"].as_str().unwrap_or("")).trim(),
+                narrow(plain(s["title"].as_str().unwrap_or("")).trim()),
                 s["url"].as_str().unwrap_or(""),
                 s["htmlUrl"].as_str().unwrap_or(""),
                 s["categories"][0]["label"].as_str().unwrap_or(""),
@@ -835,14 +852,8 @@ impl Scope {
     }
 }
 
-/// Up to `limit` articles, newest first, older than `before` (published, id).
-pub fn articles(
-    scope: &Scope,
-    show: Show,
-    q: &str,
-    before: Option<(i64, i64)>,
-    limit: usize,
-) -> Result<Vec<Row>> {
+/// The condition for the articles of a list, and its values.
+fn listed(scope: &Scope, show: Show, q: &str) -> (String, Vec<rusqlite::types::Value>) {
     let (filter, value) = scope.filter();
     let mut filter = filter.to_string();
     let mut values: Vec<rusqlite::types::Value> = vec![];
@@ -858,6 +869,18 @@ pub fn articles(
                     JOIN search_rows r ON r.id = s.rowid WHERE s.search MATCH ? AND r.doc GLOB 'a*')";
         values.push(query.into());
     }
+    (filter, values)
+}
+
+/// Up to `limit` articles, newest first, older than `before` (published, id).
+pub fn articles(
+    scope: &Scope,
+    show: Show,
+    q: &str,
+    before: Option<(i64, i64)>,
+    limit: usize,
+) -> Result<Vec<Row>> {
+    let (mut filter, mut values) = listed(scope, show, q);
     if let Some((published, id)) = before {
         filter += " AND (a.published, a.id) < (?, ?)";
         values.extend([published.into(), id.into()]);
@@ -984,16 +1007,16 @@ pub fn mark(ids: &[i64], read: Option<bool>, starred: Option<bool>) -> Result<()
     Ok(tx.commit()?)
 }
 
-/// Marks every unread article of a feed, a category or everything as read,
-/// and returns which ones they were.
-pub fn read_all(scope: &Scope) -> Result<Vec<i64>> {
-    let (filter, value) = scope.filter();
+/// Marks every unread article of a list as read, and returns which ones they
+/// were.
+pub fn read_all(scope: &Scope, show: Show, q: &str) -> Result<Vec<i64>> {
+    let (filter, values) = listed(scope, show, q);
     let mut db = db();
     let tx = db.transaction()?;
     let ids: Vec<i64> = {
         let sql = format!("SELECT a.id FROM articles a WHERE NOT a.read AND {filter}");
         let mut stmt = tx.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(value), |r| r.get(0))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
     set_tags(&tx, &ids, Some(true), None)?;
@@ -1027,4 +1050,10 @@ fn newest_pending_change_wins_per_article_and_tag() -> Result<()> {
         5
     );
     Ok(())
+}
+
+#[test]
+fn signs_get_their_usual_form() {
+    assert_eq!(narrow("R＆D ＜3： why？ a／b"), "R&D <3： why? a/b");
+    assert_eq!(narrow("何故？ A＆B，"), "何故？ A&B，");
 }

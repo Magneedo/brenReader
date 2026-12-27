@@ -385,6 +385,28 @@ impl App {
         }
     }
 
+    /// Adds what a computer put on the Kobo's drive.
+    #[cfg(feature = "kobo")]
+    pub fn find_files(&mut self, drive: PathBuf) {
+        action(
+            move || crate::library::import_all(&drive),
+            |app, result| {
+                let (added, wrong) = match result {
+                    Ok(all) => all,
+                    Err(e) => return app.say(e),
+                };
+                match (added, wrong.as_slice()) {
+                    (0, []) => return,
+                    (_, [one]) => app.say(one),
+                    (1, []) => app.say("One book was added."),
+                    (n, []) => app.say(format!("{n} books were added.")),
+                    (_, all) => app.say(format!("{} files could not be read.", all.len())),
+                }
+                app.library.load();
+            },
+        );
+    }
+
     fn set_zoom(&mut self, ui: &mut Ui, percent: i32) {
         self.zoom = percent;
         ui.set_zoom(percent as f32 / 100.0);

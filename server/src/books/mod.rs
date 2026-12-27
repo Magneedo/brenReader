@@ -1,4 +1,4 @@
-//! The library: pages to browse, read and edit it, catalogues for reading apps
+//! The library: pages to browse, read and edit it, catalogs for reading apps
 //! (OPDS) and the sync of Kobo readers.
 //!
 //! The library is `metadata.db` and a folder for each author. `app.db` has what
@@ -54,7 +54,7 @@ pub struct Books {
     /// Ours: small covers, temporary files.
     cache: PathBuf,
     config: PathBuf,
-    /// Where places and favourites are.
+    /// Where places and favorites are.
     own: PathBuf,
     open: Mutex<Open>,
     set: RwLock<Arc<Settings>>,
@@ -76,7 +76,6 @@ pub struct Settings {
     pub authors_max: usize,
     pub articles: Vec<String>,
     pub uploading: bool,
-    pub anonymous: bool,
     pub registration: bool,
     pub kobo: bool,
     pub store: bool,
@@ -103,7 +102,7 @@ pub struct Settings {
 /// Who asks, and the rules that apply.
 pub struct Me {
     pub user: User,
-    /// The account of the web app; none for guests.
+    /// The account of the web app; none for a reading app.
     pub account: Option<accounts::Me>,
     pub set: Arc<Settings>,
     /// Values for the names in `scope`.
@@ -187,7 +186,6 @@ impl Settings {
             authors_max: number("config_authors_max", 0).max(0) as usize,
             articles: articles(&text("config_title_regex")),
             uploading: on("config_uploading"),
-            anonymous: on("config_anonbrowse"),
             registration: on("config_public_reg"),
             kobo: on("config_kobo_sync"),
             store: on("config_kobo_proxy"),
@@ -291,17 +289,10 @@ impl Books {
         Ok(db)
     }
 
-    /// The library's side of an account, or the guest if there may be one.
-    pub fn who(&self, me: Option<&accounts::Me>) -> Result<Option<Me>> {
-        let set = self.settings();
-        let db = self.db()?;
-        if let Some(me) = me
-            && let Some(user) = people::user(&db, me.books)?
-        {
-            return Ok(Some(Me::new(user, set).with(me)));
-        }
-        let guest = people::guest(&db, &set)?.map(|u| Me::new(u, set));
-        Ok(guest.map(|g| if let Some(me) = me { g.with(me) } else { g }))
+    /// The library's side of an account.
+    pub fn who(&self, me: &accounts::Me) -> Result<Option<Me>> {
+        let user = people::user(&*self.db()?, me.books)?;
+        Ok(user.map(|u| Me::new(u, self.settings()).with(me)))
     }
 
     /// Who sent the request, from the Kobo's key in its address.
@@ -330,8 +321,8 @@ impl Books {
         }
     }
 
-    /// Everything else, for whoever is signed in or a guest.
-    pub fn pages(self: &Arc<Self>, req: &mut Req, me: Option<&accounts::Me>) -> Result<Res> {
+    /// Everything else, for whoever is signed in.
+    pub fn pages(self: &Arc<Self>, req: &mut Req, me: &accounts::Me) -> Result<Res> {
         if let Some(res) = asset(req, &pages::FILES)
             .or_else(|| asset(req, &reader::FILES))
             .or_else(|| asset(req, &reader::CHAPTER))
@@ -340,15 +331,6 @@ impl Books {
         }
         let parts = req.parts();
         let path: Vec<&str> = parts.iter().map(String::as_str).collect();
-        match path.as_slice() {
-            ["favicon.ico"] => {
-                return Ok(
-                    Res::new(200, "image/x-icon", ICON).with("Cache-Control", "public, max-age=604800")
-                );
-            }
-            ["robots.txt"] => return Ok(Res::text("User-agent: *\nDisallow: /\n")),
-            _ => {}
-        }
         let me = self.who(me)?.ok_or(Status(403))?;
         self.page_for(req, &me, &path)
     }
@@ -404,10 +386,10 @@ impl Books {
         }
     }
 
-    /// Finished or not, a favourite or not, archived or not; `on`: which of
+    /// Finished or not, a favorite or not, archived or not; `on`: which of
     /// them it should be, or the other than now.
     fn turn(&self, me: &Me, what: &str, books: &[i64], on: Option<bool>) -> Result<()> {
-        let account = me.account.as_ref().filter(|_| !me.user.guest()).ok_or(Status(403))?;
+        let account = me.account.as_ref().ok_or(Status(403))?;
         let mut changes = vec![];
         {
             let db = self.db()?;
@@ -440,7 +422,7 @@ impl Books {
     /// Has a device load these books the next time it asks, or no longer; None:
     /// the other than now. Says what will happen.
     fn send(&self, me: &Me, device: &str, books: &[i64], on: Option<bool>) -> Result<String> {
-        let account = me.account.as_ref().filter(|_| !me.user.guest()).ok_or(Status(403))?;
+        let account = me.account.as_ref().ok_or(Status(403))?;
         me.need(people::DOWNLOAD)?;
         let server = crate::server();
         let takers = server.accounts.takers(account)?;
@@ -477,7 +459,7 @@ impl Books {
         if news.is_empty() {
             return Ok(());
         }
-        let Some(me) = self.who(Some(me))?.filter(|m| !m.user.guest()) else { return Ok(()) };
+        let Some(me) = self.who(me)? else { return Ok(()) };
         let db = self.db()?;
         for one in news {
             let sql = "SELECT id FROM books WHERE uuid = ?";
@@ -492,17 +474,12 @@ impl Books {
     }
 }
 
-const ICON: &[u8] = include_bytes!("../web/books.ico");
-
 /// A number in an address, or 404.
 pub fn number(text: &str) -> Result<i64> {
     text.parse().map_err(|_| Status(404).into())
 }
-/// Counts a download for whoever has an account.
+/// Counts a download once for everybody.
 fn count_download(db: &Db, me: &Me, book: i64) -> Result<()> {
-    if me.user.guest() {
-        return Ok(());
-    }
     let known = "SELECT 1 FROM downloads WHERE user_id = ? AND book_id = ?";
     if !db.prepare_cached(known)?.exists([me.user.id, book])? {
         db.execute("INSERT INTO downloads (book_id, user_id) VALUES (?, ?)", params![book, me.user.id])?;

@@ -13,25 +13,25 @@
 #status { position: fixed; inset: auto 0 0; height: 22px; margin: 0; padding: 0 8px; overflow: hidden; background: var(--page); color: var(--faint); font-size: 12px; line-height: 20px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 
 #top, #bottom { position: fixed; z-index: 5; left: 0; right: 0; background: var(--back); transition: transform 0.15s, visibility 0.15s; }
-#top { top: 0; display: flex; align-items: center; height: calc(56px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 4px 0; border-bottom: 1px solid var(--line); }
+#top { top: 0; display: flex; align-items: center; height: calc(56px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 4px 0; border-bottom: var(--edge); }
 #top h1 { flex: 1; min-width: 0; display: block; margin: 0 8px; overflow: hidden; font-size: 16px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 #top .icon { width: 48px; min-height: 48px; }
 #top .icon[aria-pressed="true"] { color: var(--text); }
 #tools { display: flex; }
-#bottom { bottom: 0; display: flex; align-items: center; height: calc(48px + env(safe-area-inset-bottom)); padding: 0 16px env(safe-area-inset-bottom); border-top: 1px solid var(--line); }
+#bottom { bottom: 0; display: flex; align-items: center; height: calc(48px + env(safe-area-inset-bottom)); padding: 0 16px env(safe-area-inset-bottom); border-top: var(--edge); }
 #bottom input { width: 100%; margin: 0; }
 .plain-page #top { visibility: hidden; transform: translateY(-100%); }
 .plain-page #bottom { visibility: hidden; transform: translateY(100%); }
 .reading #toast { bottom: 64px; }
 
 #next { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--back); }
-#picked { position: fixed; z-index: 6; display: flex; max-width: calc(100vw - 16px); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--round); background: var(--back); }
+#picked { position: fixed; z-index: 6; display: flex; max-width: calc(100vw - 16px); overflow-x: auto; border: var(--edge); border-radius: var(--round); background: var(--back); }
 #picked button { flex: none; border: 0; border-radius: 0; padding: 0 14px; }
 .edge { position: absolute; inset: 0 auto 0 0; width: 22%; }
 .edge + .edge { inset: 0 0 0 auto; }
 
 .sheet .rows { margin: 0 -8px; }
-.sheet .rows button { flex: 1; justify-content: flex-start; min-width: 0; height: auto; min-height: 44px; padding: 8px; border: 0; border-radius: 8px; text-align: left; overflow-wrap: anywhere; }
+.sheet .rows button { flex: 1; justify-content: flex-start; min-width: 0; height: auto; min-height: 44px; padding: 8px; border: 0; border-radius: 8px; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
 .sheet .rows .icon { flex: none; }
 .sheet .rows button[aria-current] { background: var(--accent); }
 .sheet .rows small { display: block; }

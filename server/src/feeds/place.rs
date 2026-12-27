@@ -71,7 +71,7 @@ pub fn begin(data: &Path) -> Result<()> {
 }
 
 /// A place for somebody new, whose folder is called like them as far as a
-/// folder can be. Visitors see the feeds of whoever comes first.
+/// folder can be.
 pub fn add(app: &Rss, name: &str) -> Result<String> {
     let mut plain: String = name.chars().map(|c| if is_name(&format!("a{c}")) { c } else { '_' }).collect();
     plain.truncate(30);

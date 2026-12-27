@@ -372,6 +372,8 @@ pub fn save_and_sync(settings: &[(&str, String)]) -> Result<usize> {
             let _ = std::fs::remove_file(crate::library::cover_path(id)?);
         }
     }
+    // Another device may have read what only came now.
+    crate::sync::come_home("book:*", &mut vec![])?;
     if partial {
         bail!("the catalog is too large, only {} books came", books.len());
     }

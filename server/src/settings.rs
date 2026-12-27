@@ -13,8 +13,7 @@ use crate::{add, feeds, server, time};
 const MOST: u64 = 256 << 10;
 
 /// "/settings…"
-pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
-    let me = me.ok_or(Status(403))?;
+pub fn serve(req: &mut Req, me: &Me) -> Result<Res> {
     let parts = req.parts();
     let path: Vec<&str> = parts[1..].iter().map(String::as_str).collect();
     let post = req.is_post();
@@ -66,7 +65,6 @@ pub fn serve(req: &mut Req, me: Option<&Me>) -> Result<Res> {
             admin()?;
             match *id {
                 "new" => new_account(req, me),
-                "guest" => guest(req, me),
                 id => account(req, me, id.parse().map_err(|_| Status(404))?),
             }
         }
@@ -217,7 +215,7 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
         out += "<section class=\"box\" id=\"server\"><h2>Server</h2><ul class=\"rows\">";
         for (to, name, words) in [
             ("accounts", "people", "Accounts"),
-            ("library", "menu-book", "Library, visitors and new accounts"),
+            ("library", "menu-book", "Library and new accounts"),
             ("numbers", "inbox", "Numbers and background work"),
         ] {
             add!(out, "<li>{}<a href=\"/settings/{to}\">{words}</a></li>", icon(name));
@@ -226,7 +224,7 @@ fn own(req: &mut Req, me: &Me) -> Result<Res> {
     }
     add!(
         out,
-        "<section class=\"box\" id=\"about\"><h2>About</h2><p>brenReader Server {}. Feeds, books and comics.</p>\
+        "<section class=\"box\" id=\"about\"><h2>About</h2><p>brenReader Server {}. Feeds, books, PDFs and comics.</p>\
          <p class=\"dim\">Press ? on any page for its keyboard shortcuts.</p>\
          <div class=\"row\"><a class=\"button\" href=\"/settings/licenses\">Licenses</a>\
          <a class=\"button\" href=\"https://github.com/Magneedo/brenReader\" rel=\"noreferrer\">Source code</a></div></section>",
@@ -280,11 +278,7 @@ fn accounts(me: &Me) -> Result<Res> {
             if a.admin { "administrator" } else { "" }
         );
     }
-    let open = if app.books.settings().anonymous { "may look at books" } else { "have to sign in" };
-    add!(
-        out,
-        "<li><a href=\"/settings/accounts/guest\">Visitors without an account</a><small>{open}</small></li></ul>"
-    );
+    out += "</ul>";
     Ok(page(me, "Accounts", &out))
 }
 
@@ -362,27 +356,6 @@ fn account(req: &mut Req, me: &Me, id: i64) -> Result<Res> {
         out += &act(&format!("/settings/accounts/{id}/delete"), "danger", "delete", "Delete account", &ask);
     }
     Ok(page(me, &it.name, &out))
-}
-
-/// What visitors without an account may do with books.
-fn guest(req: &mut Req, me: &Me) -> Result<Res> {
-    let app = server();
-    let mut user = app.books.guest()?.ok_or(Status(404))?;
-    let mut trouble = String::new();
-    if req.is_post() {
-        let form = req.form(MOST, None)?;
-        match app.books.take(&mut user, &form, false)? {
-            Some(why) => trouble = why,
-            None => return Ok(said("/settings/accounts/guest", "Saved.")),
-        }
-    }
-    let mut out = title("Visitors", "/settings/accounts") + &wrong(&trouble);
-    if !app.books.settings().anonymous {
-        out += "<p class=\"dim\">Visitors have to sign in. <a href=\"/settings/library\">Library settings</a> can let them look at books.</p>";
-    }
-    out += "<form method=\"post\" class=\"box\">";
-    out += &app.books.form(&user, false)?;
-    Ok(page(me, "Visitors", &(out + "<button class=\"main\">Save</button></form>")))
 }
 
 fn delete(me: &Me, id: i64) -> Result<Res> {

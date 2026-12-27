@@ -17,7 +17,7 @@
 	/// Changes what the list of feeds says is unread or starred.
 	const count = (of, by) => {
 		const n = $(`.side [data-of="${of}"]`);
-		if (n) n.textContent = Math.max(0, +n.textContent + by);
+		if (n) n.textContent = Math.max(0, +n.textContent + by) || "";
 	};
 	const counted = (li, by) => {
 		const feed = $(`.side [data-of="f_${li.dataset.feed}"]`);

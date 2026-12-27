@@ -62,6 +62,8 @@ const PATIENCE: Duration = Duration::from_millis(700);
 const NEWS: Duration = Duration::from_millis(300);
 /// Once it ran for this long it works: `kobo/start` counts the tries.
 const PROVEN: Duration = Duration::from_secs(60);
+/// Ending with this has `kobo/start` share the drive over USB.
+const ASKED: i32 = 9;
 /// At night, what the server has for the reader is fetched.
 const NIGHT: i64 = 4 * 60;
 
@@ -150,6 +152,7 @@ impl Reader {
         }
         if files.is_empty() {
             shell.app.resume();
+            shell.app.find_files(path("/mnt/onboard").into());
         } else {
             shell.app.add_files(files);
         }
@@ -577,9 +580,15 @@ impl Reader {
             }
             std::thread::sleep(SOON);
         }
-        self.light.set(0, 0);
+        if how != Leave::Computer {
+            self.light.set(0, 0);
+        }
         wifi::off();
         unsafe { libc::sync() };
+        if how == Leave::Computer {
+            trace(|| "drive".into());
+            std::process::exit(ASKED);
+        }
         let program = if how == Leave::Off {
             "poweroff"
         } else {
@@ -731,14 +740,21 @@ fn measure() -> Result<()> {
 }
 
 /// What `kobo/start` shows while a computer may have the drive.
-fn share() -> Result<()> {
+fn share(asked: bool) -> Result<()> {
     let mut screen = Screen::open()?;
     let (w, h) = (screen.width, screen.height);
     let mut ui = Ui::new(Box::new(Kobo { copied: None }));
     ui.resize(w as i32, h as i32, SCALE);
     ui.begin();
     let r = ui.window().inset(60.0, 260.0);
-    let text = "brenReader did not start. Connect the Kobo to a computer to put its files right; it starts again when you eject it there.";
+    let text = match asked {
+        true => {
+            "Connect the Kobo to a computer now. brenReader starts again when you eject it there."
+        }
+        false => {
+            "brenReader did not start. Connect the Kobo to a computer to put its files right; it starts again when you eject it there."
+        }
+    };
     ui.paragraph(r, text, Style::new(18.0), TEXT, 9);
     ui.end();
     let mut page = vec![0xffffffff; w * h];
@@ -767,7 +783,7 @@ fn main() {
     let done = match std::env::args().nth(1).as_deref() {
         Some("--version") => return println!("brenReader {}", env!("CARGO_PKG_VERSION")),
         Some("--measure") => measure(),
-        Some("--drive") => share(),
+        Some("--drive") => share(std::env::args().nth(2).is_some()),
         _ => start(std::env::args_os().skip(1).map(PathBuf::from).collect()),
     };
     if let Err(e) = done {

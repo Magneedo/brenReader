@@ -901,7 +901,7 @@ impl Paged {
                 ("b  m", "Bookmark / bookmarks and highlights"),
                 ("Backspace", "Back to the page before a jump"),
                 ("h  c", "Highlight / copy the selection"),
-                ("s", "Reading settings"),
+                ("s", "Page settings"),
                 ("Tab", "Show or hide the bars"),
                 ("Esc  q", "Close"),
             ]);

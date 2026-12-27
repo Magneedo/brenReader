@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs for as long as the Kobo does, from /etc/init.d/rcS in the place of
-# Kobo's own software, and starts brenReader. When that does not work, it
-# shares the Kobo's drive over USB, for a computer to put right what is there:
+# Kobo's own software, and starts brenReader. When somebody asks for it there,
+# or when brenReader does not work, it shares the Kobo's drive over USB, for a
+# computer to put right what is there:
 #   - brenReader ended by itself three times in a row, or is not even there
 #   - the Kobo was switched off three times before brenReader ran for a minute
 #   - nothing can be written there, so nobody could count that
@@ -19,7 +20,8 @@ say() { echo "$(date '+%F %T') $*" >> $here/log; }
 tries() { cat tries 2> /dev/null | wc -c; }
 running() { cut -d. -f1 /proc/uptime; }
 
-# Comes back only when brenReader does not work.
+# Comes back only when brenReader does not work, or with 9 when it was told to
+# let a computer have the drive.
 run() {
     cd $here || return
     if [ "$(cat log 2> /dev/null | wc -c)" -gt 200000 ]; then mv log log.old; fi
@@ -38,6 +40,7 @@ run() {
         since=$(running)
         ./brenreader-kobo >> log 2>&1
         how=$?
+        [ $how != 9 ] || return 9
         [ $(($(running) - since)) -lt 60 ] || ended=0
         # It had the Kobo restart or switch off, which ends this too. Not so
         # when its file is empty.
@@ -100,11 +103,12 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
     usleep 50000
 done
 run
-say "brenReader does not work: the drive is shared over USB"
+if [ $? = 9 ]; then asked=asked; else asked= && say "brenReader does not work"; fi
+say "the drive is shared over USB"
 rm -f $here/tries
 cd /
 # It tells what to do, if it can; nobody waits for it.
-$here/brenreader-kobo --drive &
+$here/brenreader-kobo --drive $asked &
 sleep 5
 sync
 if free; then
@@ -115,7 +119,7 @@ if free; then
         sleep 2
         left=$((left - 1))
     done
-    [ $left -gt 0 ] || poweroff
+    [ $left -gt 0 ] || [ $asked ] || poweroff
     over=0
     while [ $left -gt 0 ] && [ $over -lt 3 ]; do
         sleep 2
@@ -123,7 +127,7 @@ if free; then
     done
     echo > $gadget/UDC
     sync
-    [ $left -gt 0 ] || exit
+    [ $left -gt 0 ] || [ $asked ] || exit
 fi
 reboot
 # whole

@@ -81,6 +81,7 @@ impl App {
             self.open_hit(&doc, &part);
             ui.again();
         }
+        self.book_details(ui);
     }
 
     fn open_hit(&mut self, doc: &str, part: &str) {
@@ -93,6 +94,12 @@ impl App {
                 Err(e) => self.say(e),
             }
             return;
+        }
+        // A book that is not here has its details, to download it.
+        match crate::library::book(id) {
+            Ok(book) if book.format.is_empty() => return self.library.show_details(book),
+            Ok(_) => {}
+            Err(e) => return self.say(e),
         }
         // A match in a chapter opens the book there.
         let part: Option<usize> = part.parse().ok();

@@ -404,6 +404,9 @@ impl Flow {
             return;
         };
         let next = article.index.checked_add_signed(by);
+        if next == Some(article.rows.len()) {
+            article.rows.extend(app.feeds.after(&article.rows));
+        }
         let Some(next) = next.filter(|n| *n < article.rows.len()) else {
             return app.say(match by > 0 {
                 true => "No more articles in this list.",
@@ -1146,7 +1149,16 @@ impl Flow {
                     app.say("Link copied");
                 }
             }
-            Do::RightToLeft => {}
+            Do::RightToLeft | Do::Unread => {}
+        }
+    }
+
+    fn keep_unread(&mut self, app: &mut App) {
+        if let Some(article) = &mut self.article {
+            let row = &mut article.rows[article.index];
+            row.read = false;
+            app.feeds.changed(row);
+            mark(vec![row.id], Some(false), None);
         }
     }
 
@@ -1260,12 +1272,7 @@ impl Flow {
                 }
             }
             if ui.pressed(Key::Char('u')) {
-                if let Some(article) = &mut self.article {
-                    let row = &mut article.rows[article.index];
-                    row.read = false;
-                    app.feeds.changed(row);
-                    mark(vec![row.id], Some(false), None);
-                }
+                self.keep_unread(app);
                 return false;
             }
         }
@@ -1798,14 +1805,25 @@ impl Flow {
                 (Do::Next, icons::KEYBOARD_ARROW_DOWN, "Next article", false),
                 (Do::Star, star_icon, "Star", star),
                 (Do::Full, full, "Full text from the site", article.full),
-                (
-                    Do::Browser,
-                    icons::OPEN_IN_BROWSER,
-                    "Open in the browser",
-                    false,
-                ),
-                (Do::CopyLink, icons::LINK, "Copy the link", false),
             ]);
+            // A Kobo has no browser, and nowhere to paste.
+            if !PAPER {
+                all.extend([
+                    (
+                        Do::Browser,
+                        icons::OPEN_IN_BROWSER,
+                        "Open in the browser",
+                        false,
+                    ),
+                    (Do::CopyLink, icons::LINK, "Copy the link", false),
+                ]);
+            }
+            all.push((
+                Do::Unread,
+                icons::MARK_EMAIL_UNREAD,
+                "Keep unread and close",
+                false,
+            ));
         }
         if PAPER {
             all.push((Do::Device, icons::LIGHT_MODE, "Light and Wi-Fi", false));
@@ -1826,6 +1844,10 @@ impl Flow {
         ]);
         match common.top_bar(ui, &all) {
             Some(None) => return false,
+            Some(Some(Do::Unread)) => {
+                self.keep_unread(app);
+                return false;
+            }
             Some(Some(what)) => self.act(app, ui, common, what),
             None => {}
         }

@@ -1,6 +1,6 @@
 # Sync
 
-How an app keeps places, bookmarks, highlights, favourites, finished books, the
+How an app keeps places, bookmarks, highlights, favorites, finished books, the
 reading history and some of its settings the same on every device. Read and
 starred articles are not part of it: they travel through the Google Reader
 interface (`/api/greader.php`).
@@ -45,7 +45,7 @@ OPDS (Basic) and for Google Reader (`ClientLogin`). 401: wrong name or password,
   Drop them.
 - `takes` in the request: `["send"]` from an app that loads the books sent to it.
   The answer then has `device`, what this device is called in changes of the kind
-  `send`.
+  `send`, and `devices`, all of the account that do so, each as `[device, name]`.
 - `again`: true when the server knows less than the app does, because an older
   copy of it was put back. The answer starts from 0. Send everything you have
   once more.
