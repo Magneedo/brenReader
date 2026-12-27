@@ -58,7 +58,7 @@ You need Rust, a C compiler, make, libclang and Python. `scripts/package-linux.s
 | --- | --- |
 | `src/` | Everything the app does; `main.rs` is the Linux window |
 | `src/ui/`, `src/app/` | The interface toolkit, and the pages and readers made with it |
-| `src/kobo/`, `kobo/` | A version for the Kobo Libra Colour, and what starts it there. Not tried on a real one yet, so there is nothing to install |
+| `src/kobo/`, `kobo/` | A version for the Kobo Libra Colour, and what starts it there. It runs on one with Kobo's software 4.46, which it replaces; there is no package to download yet |
 | `ios/` | The Swift shell |
 | `linux/` | Installer, desktop entry, and a smaller stand-in for one dependency |
 | `assets/` | Icons, and MuPDF's character maps in a packed form |

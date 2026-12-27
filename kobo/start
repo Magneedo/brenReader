@@ -1,63 +1,129 @@
 #!/bin/sh
-# Runs when the Kobo starts, from /etc/init.d/rcS, in the place of Kobo's own
-# software. Ends with 0 when brenReader runs, else Kobo's software starts:
-#   - a page button is held while it starts, or brenReader does not even run
-#   - there is a file "off" beside this one, or "once" (for this start only)
-#   - there is a file "remove": then brenReader never starts again
-#   - brenReader ended by itself three times in a row
-#   - nothing can be written here, so nobody could count that
-cd "$(dirname "$0")" || exit 1
+# Runs for as long as the Kobo does, from /etc/init.d/rcS in the place of
+# Kobo's own software, and starts brenReader. When that does not work, it
+# shares the Kobo's drive over USB, for a computer to put right what is there:
+#   - brenReader ended by itself three times in a row, or is not even there
+#   - the Kobo was switched off three times before brenReader ran for a minute
+#   - nothing can be written there, so nobody could count that
+# This file is part of the system, since the drive may be damaged or empty. A
+# page button held while the Kobo starts resets it, before any of this. `hook`
+# looks for the last line, since nothing starts without all of this file.
+own=/usr/local/brenreader
+here=/mnt/onboard/.adds/brenreader
+disk=/dev/mmcblk0p12
+port=11211000.usb
+gadget=/sys/kernel/config/usb_gadget/g1
+file=$gadget/functions/mass_storage.0/lun.0/file
 
-say() { echo "$(date '+%F %T') $*" >> log; }
-kobo() {
-    say "Kobo's software starts: $*"
-    rm -f tries once
-    exit 1
-}
+say() { echo "$(date '+%F %T') $*" >> $here/log; }
 tries() { cat tries 2> /dev/null | wc -c; }
 running() { cut -d. -f1 /proc/uptime; }
 
-if [ "$(cat log 2> /dev/null | wc -c)" -gt 200000 ]; then mv log log.old; fi
-if [ -e remove ]; then
-    sh ./hook remove
-    kobo "brenReader is removed"
-fi
-[ -e off ] && kobo "switched off"
-[ -e once ] && kobo "somebody asked for it"
-# Counted before anything can go wrong. brenReader takes the file away once it
-# has run for a minute.
-before=$(tries)
-[ "$before" -ge 3 ] && kobo "brenReader ended three times"
-printf x >> tries
-sync
-[ "$(tries)" -gt "$before" ] || kobo "nothing can be written here"
-./brenreader-kobo --free >> log 2>&1 || kobo "a page button is held, or brenReader does not run"
-# Its last picture must not come after the first page.
-killall on-animator.sh 2> /dev/null
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    pidof pickel-mtk > /dev/null || break
-    usleep 50000
-done
-# Kobo does this in the background, perhaps later than brenReader asks.
-hwclock -s -u
-
-(
-    trap '' HUP
+# Comes back only when brenReader does not work.
+run() {
+    cd $here || return
+    if [ "$(cat log 2> /dev/null | wc -c)" -gt 200000 ]; then mv log log.old; fi
+    # Counted before anything can go wrong. brenReader takes the file away
+    # once it has run for a minute.
+    before=$(tries)
+    [ "$before" -lt 3 ] || return
+    printf x >> tries
+    sync
+    [ "$(tries)" -gt "$before" ] || return
+    # Kobo does this in the background, perhaps later than brenReader asks.
+    hwclock -s -u
     ended=0
-    while :; do
+    while [ $ended -lt 3 ]; do
         say "brenReader starts"
         since=$(running)
-        ./brenreader-kobo >> log 2>&1 && break
-        say "brenReader ended by itself ($?)"
-        [ $(($(running) - since)) -ge 60 ] && ended=0
+        ./brenreader-kobo >> log 2>&1
+        how=$?
+        [ $(($(running) - since)) -lt 60 ] || ended=0
+        # It had the Kobo restart or switch off, which ends this too. Not so
+        # when its file is empty.
+        [ $how != 0 ] || sleep 30
+        say "brenReader ended by itself ($how)"
         ended=$((ended + 1))
-        if [ $ended -ge 3 ]; then
-            printf xxx > tries
-            sync
-            reboot
-            break
-        fi
         sleep 1
     done
-) < /dev/null > /dev/null 2>&1 &
-exit 0
+}
+
+# Whatever still uses the drive goes, like what a crashed brenReader started: a
+# computer and the Kobo writing to it at once would ruin it.
+free() {
+    for try in 1 2 3 4 5; do
+        for one in /proc/[0-9]*; do
+            ls -l $one/cwd $one/exe $one/fd 2> /dev/null | grep -q -e '-> /mnt/onboard' && kill -9 ${one#/proc/}
+        done
+        umount /mnt/onboard && break
+        sleep 1
+    done
+    ! grep -q ' /mnt/onboard ' /proc/mounts
+}
+
+# As Kobo's own software does it, in /usr/local/Kobo/udev/usb.
+share() {
+    mkdir -p $gadget/strings/0x409 $gadget/configs/c.1/strings/0x409 $gadget/functions/mass_storage.0
+    echo 0x2237 > $gadget/idVendor
+    echo 0x4237 > $gadget/idProduct
+    echo Kobo > $gadget/strings/0x409/manufacturer
+    echo eReader > $gadget/strings/0x409/product
+    echo KOBOeReader > $gadget/configs/c.1/strings/0x409/configuration
+    echo $disk > $file
+    [ -e $gadget/configs/c.1/mass_storage.0 ] || ln -s $gadget/functions/mass_storage.0 $gadget/configs/c.1
+    echo $port > $gadget/UDC
+}
+
+# Whether the computer is done with the drive. One that sleeps is not.
+is_over() {
+    if now=$(cat $file) && [ -z "$now" ]; then return 0; fi
+    case $(cat /sys/class/udc/$port/state) in
+        configured) return 1 ;;
+        'not attached') return 0 ;;
+        *) [ "$(cat /sys/class/power_supply/*bat*/status)" = Discharging ] ;;
+    esac
+}
+
+# What started it ends.
+trap '' HUP
+# brenReader was installed again, and that brought the next one of this.
+if [ -e $own/start.new ]; then
+    /bin/sh $own/hook stay
+    [ -e $own/start.new ] || exec /bin/sh $own/start
+fi
+# Until its lines are where they belong, also when it was cut off before.
+/bin/sh $own/hook stay &
+# Its last picture must not come after the first page.
+killall on-animator.sh
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    pidof pickel-mtk || break
+    usleep 50000
+done
+run
+say "brenReader does not work: the drive is shared over USB"
+rm -f $here/tries
+cd /
+# It tells what to do, if it can; nobody waits for it.
+$here/brenreader-kobo --drive &
+sleep 5
+sync
+if free; then
+    share
+    # Ten minutes for a computer to come.
+    left=300
+    while [ $left -gt 0 ] && [ "$(cat /sys/class/udc/$port/state)" != configured ]; do
+        sleep 2
+        left=$((left - 1))
+    done
+    [ $left -gt 0 ] || poweroff
+    over=0
+    while [ $left -gt 0 ] && [ $over -lt 3 ]; do
+        sleep 2
+        if is_over; then over=$((over + 1)); else over=0; fi
+    done
+    echo > $gadget/UDC
+    sync
+    [ $left -gt 0 ] || exit
+fi
+reboot
+# whole
