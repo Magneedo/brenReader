@@ -895,20 +895,16 @@ pub fn is_full(feed: &str) -> bool {
 /// One article as reader blocks. `full` asks for the whole page's text,
 /// fetched once and kept.
 pub fn article(id: i64, full: bool) -> Result<Article> {
-    let (row, url, content, stored, position) = {
+    let (row, url, content, stored) = {
         let view = view();
         let mut stmt = view.prepare_cached(
             "SELECT a.id, a.title, a.author, a.published, a.read, a.starred, a.feed, coalesce(f.title, ''), a.excerpt, a.thumb,
-                    a.url, a.content, a.full, a.position
+                    a.url, a.content, a.full
              FROM articles a LEFT JOIN feeds f ON f.id = a.feed WHERE a.id = ?",
         )?;
-        stmt.query_row([id], |r| {
-            let place: Option<String> = r.get(13)?;
-            Ok((row(r)?, r.get(10)?, r.get(11)?, r.get(12)?, place))
-        })?
+        stmt.query_row([id], |r| Ok((row(r)?, r.get(10)?, r.get(11)?, r.get(12)?)))?
     };
     let (url, content, stored): (String, String, Option<String>) = (url, content, stored);
-    let position = position.and_then(|place| serde_json::from_str(&place).ok());
     let mut error = None;
     let body = match (full, stored) {
         (true, Some(text)) => text,
@@ -930,7 +926,8 @@ pub fn article(id: i64, full: bool) -> Result<Article> {
         url,
         chapter,
         error,
-        position: position.unwrap_or_default(),
+        // It may have changed while the text was on its way.
+        position: position(&format!("a{id}")),
     })
 }
 

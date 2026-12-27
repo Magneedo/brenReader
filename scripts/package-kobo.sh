@@ -23,7 +23,7 @@ folder=build/kobo
 rm -rf $folder
 home=$folder/.adds/brenreader
 mkdir -p $home $folder/.kobo dist
-cp "${CARGO_TARGET_DIR:-target}/$target/kobo/brenreader-kobo" LICENSE kobo/start kobo/hook $home/
+cp "${CARGO_TARGET_DIR:-target}/$target/kobo/brenreader-kobo" LICENSE $home/
 if ! [ -f build/$words ]; then
     curl -fL -o build/$words.new https://en-word.net/static/$words
     echo "$sum  build/$words.new" | sha256sum -c
@@ -34,8 +34,9 @@ scripts/dictionary.py build/$words $home/english.dict
     scripts/licenses.py $target --features kobo
     cat kobo/licenses.txt
 } > $home/licenses.txt
-# Kobo's updater unpacks this one over the system: only a file, no folders.
-tar -C kobo --owner=0 --group=0 --mode=0644 --transform 's,^,etc/udev/rules.d/,' \
-    -czf $folder/.kobo/KoboRoot.tgz 99-brenreader.rules
+# Kobo's updater unpacks this one over the system: only files, no folders.
+tar -C kobo --owner=0 --group=0 --mode=0644 \
+    --transform 's,^99,etc/udev/rules.d/99,;s,^hook,usr/local/brenreader/hook,;s,^start,usr/local/brenreader/start.new,' \
+    -czf $folder/.kobo/KoboRoot.tgz 99-brenreader.rules start hook
 python3 -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2])' "dist/brenreader-$version-kobo" $folder
 ls -l "dist/brenreader-$version-kobo.zip"

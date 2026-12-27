@@ -197,17 +197,6 @@ impl Inputs {
         }
     }
 
-    /// Whether a page button is down at the moment.
-    pub fn is_held(&self) -> bool {
-        self.devices.iter().any(|device| {
-            // EVIOCGKEY: a bit for each key.
-            let mut keys = [0u8; 96];
-            let ask: u32 = 0x8060_4518;
-            let told = unsafe { libc::ioctl(device.file.as_raw_fd(), ask as _, &mut keys) };
-            told >= 0 && [193, 194].iter().any(|k| keys[k / 8] >> (k % 8) & 1 == 1)
-        })
-    }
-
     pub fn files(&self) -> impl Iterator<Item = RawFd> + '_ {
         self.devices.iter().map(|d| d.file.as_raw_fd())
     }

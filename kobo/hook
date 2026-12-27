@@ -1,16 +1,32 @@
 #!/bin/sh
-# hook add|remove : has the Kobo start brenReader, or no longer. It adds one
-# line to /etc/init.d/rcS, or takes it away; the rest stays as Kobo made it.
-# "add" is what 99-brenreader.rules runs at every start, so that brenReader is
-# back after an update of Kobo's software.
+# Has the Kobo start brenReader and never its own software: puts three lines into
+# /etc/init.d/rcS, the rest stays as Kobo made it, and restarts the Kobo, unless
+# told to "stay". 99-brenreader.rules runs this whenever Kobo's software starts,
+# which is after brenReader was installed and after an update of Kobo's
+# software, and `start` does every time. Resetting the Kobo undoes it.
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+# Kobo's updater may have written only a part of a file.
+is_whole() { [ "$(tail -n 1 "$1")" = "# whole" ]; }
+is_whole "$0" || exit 1
 here=/mnt/onboard/.adds/brenreader
+start=/usr/local/brenreader/start
 file=/etc/init.d/rcS
 new=$file.brenreader.$$
-rule=/etc/udev/rules.d/99-brenreader.rules
-line="if [ -f $here/start ] && sh $here/start; then exit 0; fi # brenReader"
+mark='# brenReader$'
+# Kobo counts its starts, and only its own software sets that back: after about
+# five without it the Kobo would reset itself, and everything on it would be
+# gone. So nobody asks for that now, nor for the other reasons: `start` knows
+# what to do about a damaged drive.
+before="if false; then # brenReader"
+check='^/usr/local/Kobo/pickel should-factory-reset$'
+after="fi; FS_CORRUPT=0; FORCE_FACTORY_RESET=0 # brenReader"
+asks='if [ $? != 0 ] || [ $FS_CORRUPT == 1 ] || [ $FORCE_FACTORY_RESET == 1 ]; then'
+line="sh $start < /dev/null > /dev/null 2>&1 & exit 0 # brenReader"
 # After everything that brenReader needs, before Kobo's own software.
 place='^export NICKEL_HOME='
+lines="$before
+$after
+$line"
 
 say() { echo "$(date '+%F %T') hook: $*" >> "$here/log"; }
 no() {
@@ -18,45 +34,44 @@ no() {
     say "nothing was changed: $*"
     exit 1
 }
-# Puts the new file in the place of the old one, whole or not at all.
-swap() {
-    sh -n "$new" || no "the new start file is not right"
-    sync
-    mv "$new" "$file" || no "the start file cannot be replaced"
-    sync
+# All but the lines, also older ones.
+rest() { grep -v "$mark" "$1" | md5sum; }
+# With the lines where they belong.
+made() {
+    awk -v before="$before" -v check="$check" -v after="$after" -v line="$line" -v place="$place" -v mark="$mark" '
+        $0 ~ mark { next }
+        $0 ~ check { print before; print; print after; next }
+        $0 ~ place { print line }
+        { print }' "$file"
 }
 
+# So it brings `start` as start.new, and the one that works stays until all of
+# that is there.
+if [ -e $start.new ]; then
+    if is_whole $start.new; then sync && mv $start.new $start; else rm -f "${start:?}.new"; fi
+    sync
+fi
 # Not there while the drive is shared over USB.
-[ -f "$here/start" ] || exit 0
+[ -s $here/brenreader-kobo ] || exit 0
 # One at a time: udev may start several.
 exec 9> /tmp/brenreader.hook
 flock -n 9 || exit 0
 rm -f "$file".brenreader.*
-what=$1
-[ -e "$here/remove" ] && what=remove
-there=$(grep -cxF "$line" "$file")
-case $what in
-    add)
-        [ "$there" = 0 ] || exit 0
-        [ "$(/bin/kobo_config.sh 2> /dev/null)" = monza ] || no "this is no Kobo Libra Colour"
-        [ "$(grep -c "$place" "$file")" = 1 ] || no "this version of Kobo's software is unknown"
-        cp -p "$file" "$new" || no "no room"
-        awk -v line="$line" -v place="$place" '$0 ~ place { print line } { print }' "$file" > "$new" || no "no room"
-        # Without the line it has to be the old one.
-        grep -vxF "$line" "$new" | cmp -s - "$file" || no "the new start file is not right"
-        [ "$(grep -cxF "$line" "$new")" = 1 ] || no "the line is missing"
-        swap
-        say "brenReader starts from now on"
-        reboot
-        ;;
-    remove)
-        if [ "$there" != 0 ]; then
-            cp -p "$file" "$new" || no "no room"
-            grep -vxF "$line" "$file" > "$new" || no "no room"
-            [ "$(($(wc -l < "$new") + there))" = "$(wc -l < "$file")" ] || no "the new start file is not right"
-            swap
-        fi
-        rm -f "$rule" && sync && rm -f "$here/remove"
-        say "Kobo's software is as it was"
-        ;;
-esac
+[ "$(grep "$mark" "$file")" = "$lines" ] && made | cmp -s - "$file" && exit 0
+[ "$(/bin/kobo_config.sh 2> /dev/null)" = monza ] || no "this is no Kobo Libra Colour"
+[ "$(grep -c "$place" "$file") $(grep -c "$check" "$file") $(grep -cxF "$asks" "$file")" = "1 1 1" ] ||
+    no "this version of Kobo's software is unknown"
+is_whole $start || no "$start is not right"
+cp -p "$file" "$new" || no "no room"
+made > "$new" || no "no room"
+[ "$(rest "$new")" = "$(rest "$file")" ] || no "the new start file is not right"
+[ "$(grep "$mark" "$new")" = "$lines" ] || no "a line is missing"
+sh -n "$new" || no "the new start file is not right"
+sync
+mv "$new" "$file" || no "the start file cannot be replaced"
+# From zero again, should an update bring Kobo's own start file back.
+dd if=/dev/zero of=/dev/mmcblk0 bs=1 seek=307 count=5 conv=notrunc || say "the count of starts stays"
+sync
+say "brenReader starts from now on"
+[ "$1" = stay ] || reboot
+# whole

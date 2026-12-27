@@ -67,8 +67,6 @@ pub enum Ask {
 pub enum Leave {
     Off,
     Restart,
-    /// Restarts with Kobo's own software, once.
-    Kobo,
 }
 
 #[derive(Default)]
@@ -119,6 +117,13 @@ impl Device {
     pub fn found(&mut self, networks: Vec<Network>) {
         if self.networks.is_some() {
             self.networks = Some(networks);
+        }
+    }
+
+    /// A network was chosen and works.
+    pub fn joined(&mut self) {
+        if self.setup == Some(0) {
+            self.setup = Some(1);
         }
     }
 
@@ -216,14 +221,13 @@ impl App {
             ui.icon(inside.cut_right(20.0), icons::BATTERY_FULL, 16.0, TEXT);
             inside.cut_right(8.0);
         }
-        let icon = match self.device.link {
-            Link::On(_) | Link::Joining => Some(icons::WIFI),
-            _ if !self.device.kept.wifi => Some(icons::WIFI_OFF),
-            _ => None,
+        let (icon, color) = match self.device.link {
+            Link::On(_) | Link::Joining => (icons::WIFI, TEXT),
+            _ if !self.device.kept.wifi => (icons::WIFI_OFF, TEXT),
+            // It rests.
+            _ => (icons::WIFI, LINE),
         };
-        if let Some(icon) = icon {
-            ui.icon(inside.cut_right(24.0), icon, 16.0, TEXT);
-        }
+        ui.icon(inside.cut_right(24.0), icon, 16.0, color);
         ui.icon(inside.cut_right(24.0), icons::LIGHT_MODE, 16.0, TEXT);
         ui.label(inside, &clock(), style, TEXT);
         ui.wake_at(ui.now + (60 - db::now() % 60) as f64);
@@ -395,12 +399,9 @@ impl App {
 
     /// The ways out of here, in Settings.
     pub(super) fn leave_section(&mut self, ui: &mut Ui, c: &mut Column) {
-        let text = "Kobo's own software copies files over USB and updates the Kobo. It starts once; after that brenReader is back.";
-        c.y += ui.paragraph(c.rest(), text, Style::new(14.0), DIM, 4) + 12.0;
         let mut wrap = Wrap::new(c.rest(), 40.0);
-        let ways = ["Kobo's software", "Restart", "Switch off"];
-        if let Some(i) = wrap.buttons(ui, &ways, Kind_::Outlined) {
-            let how = [Leave::Kobo, Leave::Restart, Leave::Off][i];
+        if let Some(i) = wrap.buttons(ui, &["Restart", "Switch off"], Kind_::Outlined) {
+            let how = [Leave::Restart, Leave::Off][i];
             self.device.ask = Some(Ask::Leave(how));
         }
         c.y = wrap.bottom();

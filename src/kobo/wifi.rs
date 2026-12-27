@@ -318,6 +318,12 @@ fn power_on(state: &mut State, file: &Path) -> Result<()> {
     run("ifconfig", &[CARD, "up"])?;
     let file = file.to_string_lossy();
     let control = path(CONTROL);
+    // One left by a reader that ended by itself would keep others out.
+    if ask("TERMINATE").is_ok() {
+        let _ = run("dhcpcd", &["-k", CARD]);
+        let there = || fs::exists(format!("{control}/{CARD}")).unwrap_or(false);
+        until(2, || (!there()).then_some(()));
+    }
     run(
         "wpa_supplicant",
         &[

@@ -17,7 +17,8 @@ use brenreader::app::device::{Ask, Leave, minute};
 use brenreader::app::{App, Shell};
 use brenreader::image::{self, Fit};
 use brenreader::ui::draw::{Area, Canvas};
-use brenreader::ui::{Event, Key, System};
+use brenreader::ui::text::Style;
+use brenreader::ui::{Event, Key, System, TEXT, Ui};
 use brenreader::{db, jobs, library, sync, web};
 use input::{Input, Inputs};
 use screen::{Kind, Screen, Wave};
@@ -538,6 +539,7 @@ impl Reader {
                     jobs::reply(move |app: &mut App| match joined {
                         Ok(()) => {
                             app.say(format!("Connected to {name}"));
+                            app.device.joined();
                             app.sync_in(0.0);
                         }
                         Err(e) => {
@@ -577,9 +579,6 @@ impl Reader {
         }
         self.light.set(0, 0);
         wifi::off();
-        if how == Leave::Kobo {
-            std::fs::write(path(&format!("{DATA}/once")), "")?;
-        }
         unsafe { libc::sync() };
         let program = if how == Leave::Off {
             "poweroff"
@@ -592,7 +591,6 @@ impl Reader {
             return Ok(());
         }
         // `kobo/start` then starts the reader again.
-        let _ = std::fs::remove_file(path(&format!("{DATA}/once")));
         bail!("{program} did not work")
     }
 
@@ -732,6 +730,24 @@ fn measure() -> Result<()> {
     Ok(())
 }
 
+/// What `kobo/start` shows while a computer may have the drive.
+fn share() -> Result<()> {
+    let mut screen = Screen::open()?;
+    let (w, h) = (screen.width, screen.height);
+    let mut ui = Ui::new(Box::new(Kobo { copied: None }));
+    ui.resize(w as i32, h as i32, SCALE);
+    ui.begin();
+    let r = ui.window().inset(60.0, 260.0);
+    let text = "brenReader did not start. Connect the Kobo to a computer to put its files right; it starts again when you eject it there.";
+    ui.paragraph(r, text, Style::new(18.0), TEXT, 9);
+    ui.end();
+    let mut page = vec![0xffffffff; w * h];
+    ui.canvas.paint(&mut ui.fonts, &mut page, w, 1);
+    screen.show(&page, screen.whole(), Kind::Clean);
+    screen.wait();
+    Ok(())
+}
+
 fn start(files: Vec<PathBuf>) -> Result<()> {
     let news = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
     let mut news = unsafe { File::from_raw_fd(news) };
@@ -750,9 +766,8 @@ fn start(files: Vec<PathBuf>) -> Result<()> {
 fn main() {
     let done = match std::env::args().nth(1).as_deref() {
         Some("--version") => return println!("brenReader {}", env!("CARGO_PKG_VERSION")),
-        // For `kobo/start`: whether it may start, which a page button prevents.
-        Some("--free") => std::process::exit(Inputs::open().is_held() as i32),
         Some("--measure") => measure(),
+        Some("--drive") => share(),
         _ => start(std::env::args_os().skip(1).map(PathBuf::from).collect()),
     };
     if let Err(e) = done {
