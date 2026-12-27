@@ -1,0 +1,55 @@
+name: Something is wrong
+description: Report a problem with brenReader or its server
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everything here is public.** Leave out your passwords and your server's address, and look for them in pictures and messages too.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: And what should happen instead? If brenReader shows a message, add its words.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can someone else make it happen?
+      description: For a book, say which format it has and, if anyone can download it, where.
+      placeholder: |
+        1. Open the library
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of brenReader
+      description: In Settings → About; the web reader has it there too.
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Where?
+      multiple: true
+      options: [Linux, iPhone, iPad, Kobo, Web reader, Server]
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: The version of iOS, your distribution and desktop, your browser, or the model of your Kobo.
+      placeholder: Arch Linux with Sway
+    validations:
+      required: true
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send it
+      options:
+        - label: My passwords and my server's address are not in here.
+          required: true

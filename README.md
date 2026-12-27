@@ -31,6 +31,10 @@ It installs to `~/.local`; `PREFIX=/usr/local ./install.sh` installs elsewhere, 
 
 brenReader runs on Wayland and X11. It needs glibc 2.39 or later and uses libcurl, fontconfig and, for CBR, CB7 and CBT, libarchive. Screen readers such as Orca can use it.
 
+#### Arch Linux
+
+With `base-devel` installed, download `PKGBUILD` from [Releases](https://github.com/Magneedo/brenReader/releases) into an empty folder, read it through, and run `makepkg -si` there. It builds brenReader for x86_64 from source and installs it with pacman, along with what it needs.
+
 ### iPhone and iPad
 
 Releases have an unsigned IPA for iOS 15 or later. Sign and install it with a tool such as [SideStore](https://sidestore.io).
