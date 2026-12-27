@@ -1,8 +1,8 @@
 [env]
 # The apps' settings in the folder above are not for this program.
 CPATH = { value = "", relative = false }
-# C code never unwinds.
-CFLAGS = "-fno-asynchronous-unwind-tables -fno-unwind-tables"
+# C code never unwinds. Without `force` the one of the folder above would count.
+CFLAGS = { value = "-fno-asynchronous-unwind-tables -fno-unwind-tables", force = false }
 # SQLite without the parts nothing here uses.
 LIBSQLITE3_FLAGS = """
 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0

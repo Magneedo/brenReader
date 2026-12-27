@@ -1,7 +1,8 @@
 # MuPDF and SQLite are compiled without the parts brenReader never calls.
 [env]
 CPATH = { value = "src", relative = true }
-CFLAGS = "-include cmaps.h -DNO_CJK -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -DFZ_ENABLE_HTML_ENGINE=0 -DFZ_ENABLE_HTML=0 -DFZ_ENABLE_EPUB=0 -DFZ_ENABLE_HYPHEN=0 -DFZ_ENABLE_FB2=0 -DFZ_ENABLE_MOBI=0 -DFZ_ENABLE_TXT=0 -DFZ_ENABLE_OFFICE=0 -DFZ_ENABLE_OCR_OUTPUT=0 -DFZ_ENABLE_ODT_OUTPUT=0 -DFZ_ENABLE_SPOT_RENDERING=0 -DFZ_PLOTTERS_CMYK=0 -DFZ_ENABLE_BARCODE=0"
+# In place of CFLAGS from outside: without cmaps.h MuPDF does not link.
+CFLAGS = { value = "-include cmaps.h -DNO_CJK -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -DFZ_ENABLE_HTML_ENGINE=0 -DFZ_ENABLE_HTML=0 -DFZ_ENABLE_EPUB=0 -DFZ_ENABLE_HYPHEN=0 -DFZ_ENABLE_FB2=0 -DFZ_ENABLE_MOBI=0 -DFZ_ENABLE_TXT=0 -DFZ_ENABLE_OFFICE=0 -DFZ_ENABLE_OCR_OUTPUT=0 -DFZ_ENABLE_ODT_OUTPUT=0 -DFZ_ENABLE_SPOT_RENDERING=0 -DFZ_PLOTTERS_CMYK=0 -DFZ_ENABLE_BARCODE=0", force = true }
 LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_SOUNDEX -USQLITE_ENABLE_API_ARMOR -DSQLITE_DQS=0"
 
 # Relocations in their packed form (glibc 2.36 or later), equal functions once.
