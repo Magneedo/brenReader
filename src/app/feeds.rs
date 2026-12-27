@@ -176,6 +176,16 @@ impl Page {
         }
     }
 
+    /// The next articles of the list `rows` came from.
+    pub fn after(&self, rows: &[Row]) -> Vec<Row> {
+        let last = rows.last().filter(|_| rows.len() >= PAGE);
+        let last = last.map(|r| (r.published, r.id));
+        last.and_then(|last| {
+            core::articles(&self.scope, self.show, &self.query.text, Some(last), PAGE).ok()
+        })
+        .unwrap_or_default()
+    }
+
     fn feed(&self, id: &str) -> Option<&Feed> {
         self.list.feeds.iter().find(|f| f.id == id)
     }
@@ -346,6 +356,7 @@ impl App {
         if page.rows.is_empty() {
             let text = match page.show {
                 _ if !page.query.text.is_empty() => "No matches.",
+                _ if page.list.feeds.is_empty() => "No feeds yet.",
                 Show::Unread => "Nothing unread.",
                 _ => "No articles.",
             };
@@ -703,11 +714,13 @@ impl App {
 
     fn ask_read_all(&mut self, ui: &mut Ui) {
         let what = match &self.feeds.scope {
-            Scope::Feed(_) => "this feed".to_string(),
-            Scope::Category(name) => format!("“{name}”"),
-            Scope::All => "every feed".to_string(),
+            _ if !self.feeds.query.text.is_empty() => "that match".to_string(),
+            _ if self.feeds.show == Show::Starred => "in “Starred”".to_string(),
+            Scope::Feed(_) => "in this feed".to_string(),
+            Scope::Category(name) => format!("in “{name}”"),
+            Scope::All => "in every feed".to_string(),
         };
-        let text = format!("Mark all articles in {what} as read?");
+        let text = format!("Mark all articles {what} as read?");
         ui.ask(dialog_id("read all"), &text, "Mark read");
     }
 
@@ -719,9 +732,10 @@ impl App {
 
     fn feed_dialogs(&mut self, ui: &mut Ui) {
         if ui.chosen(dialog_id("read all")).is_some() {
-            let scope = self.feeds.scope.clone();
+            let (scope, show) = (self.feeds.scope.clone(), self.feeds.show);
+            let q = self.feeds.query.text.clone();
             action(
-                move || core::read_all(&scope),
+                move || core::read_all(&scope, show, &q),
                 |app, result| {
                     if let Err(e) = result {
                         app.say(e);

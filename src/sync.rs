@@ -191,8 +191,8 @@ pub fn sign_out() -> Result<()> {
 fn forget() -> Result<()> {
     Ok(db().execute_batch(
         "BEGIN;
-         DELETE FROM settings WHERE key IN ('sync_url', 'sync_user', 'sync_token', 'sync_since', 'sync_device', 'synced')
-            OR key GLOB 'sent:*' OR key GLOB 'loaded:*';
+         DELETE FROM settings WHERE key IN ('sync_url', 'sync_user', 'sync_token', 'sync_since', 'sync_device', 'sync_devices', 'synced')
+            OR key GLOB 'sent:*' OR key GLOB 'loaded:*' OR key GLOB 'send:*' OR key GLOB 'waits:*';
          DELETE FROM sync; DELETE FROM away; COMMIT;",
     )?)
 }
@@ -220,14 +220,14 @@ pub fn run() -> Result<Vec<String>> {
     let mut changed = vec![];
     sums()?;
     come_home("*", &mut changed)?;
-    let mut loaded = loaded()?;
+    let mut sends = sends()?;
     loop {
         let since = db::setting("sync_since").and_then(|s| s.parse().ok());
         let since: i64 = since.unwrap_or(0);
         let (sent, mut changes, rest) = waiting()?;
-        let told: Vec<_> = loaded.drain(..loaded.len().min(MOST)).collect();
+        let told: Vec<_> = sends.drain(..sends.len().min(MOST)).collect();
         changes.extend(told.iter().map(|one| one.0.clone()));
-        let rest = rest || !loaded.is_empty();
+        let rest = rest || !sends.is_empty();
         let body = json!({
             "since": since, "clock": clock(), "changes": changes, "takes": ["send"],
         });
@@ -249,14 +249,18 @@ pub fn run() -> Result<Vec<String>> {
             let set = "INSERT OR REPLACE INTO settings VALUES ('sync_device', ?)";
             tx.execute(set, [device])?;
         }
+        if answer["devices"].is_array() {
+            let set = "INSERT OR REPLACE INTO settings VALUES ('sync_devices', ?)";
+            tx.execute(set, [answer["devices"].to_string()])?;
+        }
         for change in news.iter().filter_map(Change::read) {
             match &*change.kind {
-                "send" => sent_here(&tx, &change)?,
+                "send" => was_sent(&tx, &change)?,
                 _ => take(&tx, &change, again, &mut changed)?,
             }
         }
         for (_, key, at) in told {
-            // Sent and loaded once more in the meantime: for the next time.
+            // Changed once more in the meantime: for the next time.
             let sql = "DELETE FROM settings WHERE key = ? AND CAST(value AS INTEGER) = ?";
             tx.prepare_cached(sql)?.execute(params![key, at])?;
         }
@@ -285,15 +289,24 @@ pub fn run() -> Result<Vec<String>> {
 
 // ------------------------------------------------------ books that were sent
 
-/// Notes a book that somebody sent to this device on the server, or took back.
-/// The settings have it as "sent:" and its id there, and once it was loaded as
-/// "loaded:", until the server knows.
-fn sent_here(tx: &Transaction, new: &Change) -> Result<()> {
+/// Notes a book that somebody sent to this device, or took back. The settings
+/// have it as "sent:" and its id on the server, and once it was loaded as
+/// "loaded:", until the server knows. One for another device is "waits:", the
+/// device and the book there, with the time; below zero once it is over.
+fn was_sent(tx: &Transaction, new: &Change) -> Result<()> {
     let sql = "SELECT 1 FROM settings WHERE key = 'sync_device' AND value = ?";
     let here = tx.prepare_cached(sql)?.exists([&new.id])?;
-    let Some(book) = new.doc.strip_prefix("book:").filter(|_| here) else {
+    let Some(book) = new.doc.strip_prefix("book:") else {
         return Ok(());
     };
+    if !here {
+        let at = if new.value.is_null() { -new.at } else { new.at };
+        tx.execute(
+            "INSERT OR REPLACE INTO settings VALUES (?, ?)",
+            params![format!("waits:{}:{book}", new.id), at],
+        )?;
+        return Ok(());
+    }
     if new.value.is_null() {
         let sql = "DELETE FROM settings WHERE key = 'sent:' || ?";
         tx.execute(sql, [book])?;
@@ -317,17 +330,77 @@ fn noted(what: &str) -> Result<Vec<(String, i64)>> {
     Ok(all.collect::<rusqlite::Result<_>>()?)
 }
 
-/// What to tell the server about books that were loaded, and the setting that
-/// is done with then, with its time.
-fn loaded() -> Result<Vec<(Value, String, i64)>> {
+/// What to tell the server about books that were loaded here or sent from here,
+/// and the setting that is done with then, with its value.
+fn sends() -> Result<Vec<(Value, String, i64)>> {
+    let change = |book: &str, device: &str, at: i64, value: Value| {
+        let doc = format!("book:{book}");
+        json!({"doc": doc, "kind": "send", "id": device, "at": at, "value": value})
+    };
     let device = db::setting("sync_device").unwrap_or_default();
-    let all = noted("loaded:")?.into_iter().map(|(book, at)| {
-        let change = json!({
-            "doc": format!("book:{book}"), "kind": "send", "id": device, "at": at, "value": null,
-        });
-        (change, format!("loaded:{book}"), at)
-    });
-    Ok(all.collect())
+    let mut all = vec![];
+    for (book, at) in noted("loaded:")? {
+        let told = change(&book, &device, at, Value::Null);
+        all.push((told, format!("loaded:{book}"), at));
+    }
+    for (to, at) in noted("send:")? {
+        let Some((device, book)) = to.split_once(':') else {
+            continue;
+        };
+        let value = if at > 0 { json!(true) } else { Value::Null };
+        let told = change(book, device, at.abs(), value);
+        all.push((told, format!("send:{to}"), at));
+    }
+    Ok(all)
+}
+
+/// A device of the account that books can be sent to.
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    /// The book in question was sent there, and is not there yet.
+    pub waits: bool,
+}
+
+/// Where else this book can be sent.
+pub fn devices(book: i64) -> Result<Vec<Device>> {
+    let Some(book) = known_as(&view(), book)? else {
+        return Ok(vec![]);
+    };
+    let own = db::setting("sync_device").unwrap_or_default();
+    let all = db::setting("sync_devices").unwrap_or_default();
+    let all: Vec<(String, String)> = serde_json::from_str(&all).unwrap_or_default();
+    let others = all.into_iter().filter(|(id, _)| *id != own);
+    let device = |(id, name)| {
+        let last = db::setting(&format!("send:{id}:{book}"))
+            .or_else(|| db::setting(&format!("waits:{id}:{book}")));
+        let waits = last.is_some_and(|at| !at.starts_with('-'));
+        Device { id, name, waits }
+    };
+    Ok(others.map(device).collect())
+}
+
+/// Has a device load a book with the next [`run`], or no longer. The settings
+/// have it as "send:", the device and the book until the server knows, with the
+/// time; below zero to take it back.
+pub fn send(book: i64, device: &str, on: bool) -> Result<()> {
+    let mut db = db();
+    let tx = db.transaction()?;
+    let book = known_as(&tx, book)?.context("this book is only here")?;
+    let to = format!("{device}:{book}");
+    let sql = "SELECT max(abs(CAST(value AS INTEGER))) FROM settings
+               WHERE key IN ('send:' || ?1, 'waits:' || ?1)";
+    let last: Option<i64> = tx.query_row(sql, [&to], |r| r.get(0))?;
+    let at = clock().max(last.unwrap_or(0) + 1);
+    let set = "INSERT OR REPLACE INTO settings VALUES ('send:' || ?, ?)";
+    tx.execute(set, params![to, if on { at } else { -at }])?;
+    Ok(tx.commit()?)
+}
+
+/// A book's id on the server.
+fn known_as(db: &rusqlite::Connection, book: i64) -> Result<Option<String>> {
+    let sql = "SELECT substr(remote, 10) FROM books WHERE id = ? AND remote GLOB 'urn:uuid:*'";
+    Ok(db.query_row(sql, [book], |r| r.get(0)).optional()?)
 }
 
 /// Whether books wait to be loaded.
@@ -379,7 +452,9 @@ pub fn load_sent() -> Result<Vec<String>> {
 
 /// Whether there is something to send.
 pub fn waits() -> bool {
-    let any = || -> Result<bool> { Ok(view().prepare_cached(WAITING)?.exists([])?) };
+    let any = || -> Result<bool> {
+        Ok(view().prepare_cached(WAITING)?.exists([])? || !noted("send:")?.is_empty())
+    };
     account().is_some() && any().unwrap_or(false)
 }
 
@@ -456,6 +531,12 @@ fn waiting() -> Result<(Vec<Key>, Vec<Value>, bool)> {
     }
     tx.commit()?;
     Ok((keys, out, rest))
+}
+
+/// What the server would be told now.
+#[cfg(all(test, feature = "kobo"))]
+pub fn untold() -> Vec<Value> {
+    waiting().unwrap().1
 }
 
 /// How something is now; None when a mark, article or setting is not there.
@@ -587,7 +668,8 @@ fn home(tx: &Transaction, name: &str) -> Result<Option<String>> {
             format!("urn:uuid:{id}"),
         ),
         _ => (
-            "SELECT 'b' || id FROM books WHERE sum = ? AND remote IS NULL",
+            // Of two copies, the one that has its file.
+            "SELECT 'b' || id FROM books WHERE sum = ? AND remote IS NULL ORDER BY path IS NULL, id",
             id.to_string(),
         ),
     };
@@ -788,7 +870,7 @@ fn sums() -> Result<()> {
     Ok(())
 }
 
-fn sha256(path: &std::path::Path) -> Result<String> {
+pub fn sha256(path: &std::path::Path) -> Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut part = vec![0u8; 256 << 10];
     let mut state = std::mem::MaybeUninit::uninit();

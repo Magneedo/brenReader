@@ -29,11 +29,25 @@ pub const KEYS: [(&str, &str); 3] = [
     ("s", "Books or series"),
 ];
 
-/// Name in addresses, words, SQL. Those with an "own" need an account.
+/// By title as in the apps: "Road, The" is just "Road".
+macro_rules! by_title {
+    () => {
+        "CASE WHEN b.sort LIKE '%, the' THEN substr(b.sort, 1, length(b.sort) - 5)
+              WHEN b.sort LIKE '%, an' THEN substr(b.sort, 1, length(b.sort) - 4)
+              WHEN b.sort LIKE '%, a' THEN substr(b.sort, 1, length(b.sort) - 3) ELSE b.sort END COLLATE NOCASE"
+    };
+}
+
+/// Name in addresses, words, SQL. Books that came in the same second lie in the
+/// order of their titles, as in the apps.
 const SORTS: [(&str, &str, &str); 11] = [
-    ("recent", "Recently read", "r.at DESC NULLS LAST, b.timestamp DESC"),
-    ("new", "Recently added", "b.timestamp DESC"),
-    ("title", "Title", "b.sort"),
+    (
+        "recent",
+        "Recently read",
+        concat!("r.at DESC NULLS LAST, substr(b.timestamp, 1, 19) DESC, ", by_title!()),
+    ),
+    ("new", "Recently added", concat!("substr(b.timestamp, 1, 19) DESC, ", by_title!())),
+    ("title", "Title", by_title!()),
     ("author", "Author", "b.author_sort, s.name, b.series_index"),
     ("series", "Series", "s.name IS NULL, s.sort, b.series_index"),
     ("shelf", "Order on the shelf", "h.\"order\""),
@@ -242,7 +256,6 @@ impl Books {
     /// The library with whatever its address asks for.
     pub fn list(&self, req: &Req, me: &Me) -> Result<Res> {
         let look = Look::of(req);
-        let guest = me.user.guest() || me.account.is_none();
         let db = self.db()?;
         let shelf = match look.get("shelf") {
             "" => None,
@@ -251,13 +264,13 @@ impl Books {
                 Some(shelf.ok_or(Status(404))?)
             }
         };
-        let asked = Asked::read(&look, me)?;
+        let asked = Asked::read(&look)?;
 
         // What is asked for in the address, or as chosen the last time.
         let mut kept = Kept::of(me)?;
-        let select = !look.get("select").is_empty() && !guest;
+        let select = !look.get("select").is_empty();
         let mut narrow: Vec<String> = GROUPS.iter().map(|g| format!("by_{}", g.key)).collect();
-        narrow.extend(super::search::words(me).into_iter().map(|w| w.0));
+        narrow.extend(super::search::words().into_iter().map(|w| w.0));
         narrow.retain(|name| !look.get(name).is_empty());
         let narrowed = shelf.is_some() || !narrow.is_empty();
         // A series that was opened has its name at the top.
@@ -270,7 +283,6 @@ impl Books {
         let view = Some(look.get("view")).filter(|v| matches!(*v, "books" | "series")).map(|v| v == "series");
         let series = !narrowed && !select && view.unwrap_or(kept.series);
         let fits = |s: &&(&str, &str, &str)| match s.0 {
-            "recent" => !guest,
             "shelf" => shelf.is_some(),
             _ => true,
         };
@@ -358,12 +370,12 @@ impl Books {
     }
 
     /// The first books with these words, for the page that searches everything.
-    pub fn found(&self, me: Option<&crate::accounts::Me>, words: &str) -> Result<String> {
+    pub fn found(&self, me: &crate::accounts::Me, words: &str) -> Result<String> {
         const MOST: i64 = 12;
         let Some(me) = &self.who(me)? else { return Ok(String::new()) };
         let look = Look(vec![("q".into(), words.into())]);
         let db = self.db()?;
-        let asked = Asked::read(&look, me)?;
+        let asked = Asked::read(&look)?;
         let args: Vec<_> = asked.args.iter().map(|a| (a.0.as_str(), &a.1 as &dyn ToSql)).collect();
         let what = What { filter: &asked.filter, args: &args, archived: true, ..What::default() };
         let total = library::count(&db, me, &what)?;
@@ -397,7 +409,7 @@ impl Books {
             };
             all.push((key, name));
         }
-        for (name, words) in super::search::words(me) {
+        for (name, words) in super::search::words() {
             let value = look.get(&name);
             if !value.is_empty() {
                 let value = match value {
@@ -460,7 +472,7 @@ impl Books {
             ("finished", "Mark as finished"),
             ("unfinished", "Mark as not finished"),
             ("favorite", "Add to favorites"),
-            ("unfavorite", "Take from favorites"),
+            ("unfavorite", "Remove from favorites"),
             ("archived", "Archive"),
             ("unarchived", "Take from the archive"),
         ] {
@@ -609,43 +621,37 @@ impl Books {
                 }
             }
         }
-        if !u.guest() {
-            let words = if b.read == 1 { "Mark as not finished" } else { "Mark as finished" };
-            out += &act(&format!("/library/book/{id}/finished"), "", "", words, "");
-            let (name, words) = if b.favorite {
-                ("star", "Take from favorites")
-            } else {
-                ("star-border", "Add to favorites")
-            };
-            out += &act(&format!("/library/book/{id}/favorite"), "icon", name, words, "");
-            let on = shelves::with(&db, id)?;
-            let mut list = String::new();
-            for s in shelves::all(&db, me)?.iter().filter(|s| s.editable(me)) {
-                let (what, name) = if on.contains(&s.id) { ("remove", "check") } else { ("add", "add") };
-                list += &act(&format!("/library/shelf/{}/{what}/{id}", s.id), "", name, &s.name, "");
-            }
-            add!(list, "<a href=\"/library/shelf/new?book={id}\">New shelf…</a>");
-            out += &menu("bookmarks", "Shelves", &list);
-            out += &self.send_menu(me, &b)?;
-            let mut more = String::new();
-            if u.may(EDIT) {
-                add!(more, "<a href=\"/library/book/{id}/edit\">{}Edit</a>", icon("edit"));
-                add!(more, "<a href=\"/library/book/{id}/find\">{}Find details</a>", icon("travel-explore"));
-            }
-            let (words, ask) = match b.archived {
-                true => ("Take from the archive", ""),
-                false => (
-                    "Archive",
-                    "Archive this book? It leaves your library and your Kobo until you take it back.",
-                ),
-            };
-            more += &act(&format!("/library/book/{id}/archived"), "", "inbox", words, ask);
-            if u.may(super::people::DELETE) {
-                let ask = format!("Delete “{}” with all its files?", b.title);
-                more += &act(&format!("/library/book/{id}/delete"), "danger", "delete", "Delete", &ask);
-            }
-            out += &menu("more-vert", "More", &more);
+        let words = if b.read == 1 { "Mark as not finished" } else { "Mark as finished" };
+        out += &act(&format!("/library/book/{id}/finished"), "", "", words, "");
+        let (name, words) =
+            if b.favorite { ("star", "Remove from favorites") } else { ("star-border", "Add to favorites") };
+        out += &act(&format!("/library/book/{id}/favorite"), "icon", name, words, "");
+        let on = shelves::with(&db, id)?;
+        let mut list = String::new();
+        for s in shelves::all(&db, me)?.iter().filter(|s| s.editable(me)) {
+            let (what, name) = if on.contains(&s.id) { ("remove", "check") } else { ("add", "add") };
+            list += &act(&format!("/library/shelf/{}/{what}/{id}", s.id), "", name, &s.name, "");
         }
+        add!(list, "<a href=\"/library/shelf/new?book={id}\">New shelf…</a>");
+        out += &menu("bookmarks", "Shelves", &list);
+        out += &self.send_menu(me, &b)?;
+        let mut more = String::new();
+        if u.may(EDIT) {
+            add!(more, "<a href=\"/library/book/{id}/edit\">{}Edit</a>", icon("edit"));
+            add!(more, "<a href=\"/library/book/{id}/find\">{}Find details</a>", icon("travel-explore"));
+        }
+        let (words, ask) = match b.archived {
+            true => ("Take from the archive", ""),
+            false => {
+                ("Archive", "Archive this book? It leaves your library and your Kobo until you take it back.")
+            }
+        };
+        more += &act(&format!("/library/book/{id}/archived"), "", "inbox", words, ask);
+        if u.may(super::people::DELETE) {
+            let ask = format!("Delete “{}” with all its files?", b.title);
+            more += &act(&format!("/library/book/{id}/delete"), "danger", "delete", "Delete", &ask);
+        }
+        out += &menu("more-vert", "More", &more);
         out += "</div>";
 
         let text = b.comment.as_deref().map(described).unwrap_or_default();
@@ -731,7 +737,6 @@ fn state(b: &Book) -> Option<String> {
 /// Which books, books or series, order, new books and more; then the search.
 /// `open`: the name of the series that is shown.
 fn bar(me: &Me, look: &Look, sort: &str, series: bool, narrowed: bool, open: Option<&str>) -> String {
-    let guest = me.user.guest() || me.account.is_none();
     let show = look.get("show");
     let mut out = String::from("<header class=\"bar top\">");
     let item = |to: &str, name: &str, words: &str, on: bool| {
@@ -743,8 +748,6 @@ fn bar(me: &Me, look: &Look, sort: &str, series: bool, narrowed: bool, open: Opt
     if let Some(name) = open {
         out += &icon_link("/library", "arrow-back", "All series");
         add!(out, "<h1 class=\"line\">{}</h1>", esc(name));
-    } else if guest {
-        add!(out, "<h1 class=\"line\">{shown}</h1>");
     } else {
         let all = SHOWS.iter().map(|s| item(&look.with("show", s.0), "", s.1, s.0 == show));
         out += &title_menu(shown, &all.collect::<String>());
@@ -763,8 +766,7 @@ fn bar(me: &Me, look: &Look, sort: &str, series: bool, narrowed: bool, open: Opt
     }
     let mut list = String::new();
     for (key, words, _) in SORTS {
-        if (key == "recent" && guest)
-            || (key == "shelf" && look.get("shelf").is_empty())
+        if (key == "shelf" && look.get("shelf").is_empty())
             || series && !matches!(key, "recent" | "new" | "title" | "author")
         {
             continue;
@@ -777,10 +779,8 @@ fn bar(me: &Me, look: &Look, sort: &str, series: bool, narrowed: bool, open: Opt
     }
     let mut list = String::new();
     let on = !look.get("select").is_empty();
-    if !guest {
-        let to = look.with("select", if on { "" } else { "1" });
-        list += &item(&to, "done-all", "Select several books", on);
-    }
+    let to = look.with("select", if on { "" } else { "1" });
+    list += &item(&to, "done-all", "Select several books", on);
     list += &item("/library/shelves", "bookmarks", "Shelves", false);
     let fields = look.with("select", "").replacen("/library", "/library/fields", 1);
     list += &item(&fields, "tune", "Search by fields…", false);
@@ -814,14 +814,13 @@ fn piles(all: &[Stack]) -> String {
         let lazy = if n < 12 { "" } else { " loading=\"lazy\"" };
         let more = if stack.books > 2 { " more" } else { "" };
         let done = match stack.finished == stack.books {
-            true => {
-                format!("<span class=\"mark\">{}<span class=\"off\">Finished</span></span>", icon("done"))
-            }
+            true => ", all read".into(),
+            false if stack.finished > 0 => format!(", {} read", stack.finished),
             false => String::new(),
         };
         add!(
             out,
-            "<li><a href=\"/library?by_series={}\"><span class=\"cover pile{more}\">{}{done}</span><b>{}</b><i>{}</i></a></li>",
+            "<li><a href=\"/library?by_series={}\"><span class=\"cover pile{more}\">{}</span><b>{}</b><i>{}{done}</i></a></li>",
             series.id,
             cover(&stack.front, "md", lazy),
             esc(&series.name),

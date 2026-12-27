@@ -15,7 +15,7 @@ use crate::html::esc;
 use crate::http::{Form, Req, Res, Status};
 use crate::time;
 use crate::util;
-use crate::web::{self, act as button, check, field, icon_link, said, select, wrong};
+use crate::web::{act as button, check, field, icon_link, said, select, wrong};
 
 /// The longest file with feeds or articles.
 const FILE: u64 = 64 << 20;
@@ -23,7 +23,6 @@ const FILE: u64 = 64 << 20;
 const UNPACKED: u64 = 256 << 20;
 
 pub fn pages(here: &Here, req: &mut Req, path: &[&str]) -> Result<Res> {
-    here.mine()?;
     match path {
         ["add"] => subscribe(here, req, ""),
         ["manage"] => overview(here),
@@ -71,7 +70,7 @@ pub fn act(here: &Here, req: &mut Req, path: &[&str]) -> Result<Res> {
             feed.attrs.put("readable", full.then_some(true));
             match manage::subscribe(here.app, user, feed) {
                 Ok(id) => {
-                    load_full(here.mine()?, id, full)?;
+                    load_full(here.me, id, full)?;
                     Ok(said(format!("/feeds?get=f_{id}&show=all"), "Added."))
                 }
                 Err(e) => subscribe(here, req, &format!("{e}")),
@@ -630,7 +629,7 @@ fn keep_feed(here: &Here, id: i64, form: &Form) -> Result<&'static str> {
     f.auth = if user.is_empty() { String::new() } else { format!("{user}:{word}") };
 
     let full = form.has("readable");
-    load_full(here.mine()?, id, full)?;
+    load_full(here.me, id, full)?;
     let a = &mut f.attrs;
     a.put("readable", full.then_some(true));
     for name in ["path_entries_filter", "content_action"] {
@@ -780,18 +779,13 @@ fn overview(here: &Here) -> Result<Res> {
     };
     let all = labels.iter().map(|l| (format!("/feeds/labels/{}", l.id), text(&l.name), articles(l.total)));
     more(&mut out, "Labels", "Labels are made in an article's menu.", all.collect());
-    let views = here.site.conf.get("queries").items().enumerate().map(|(i, q)| {
-        let shared = q.get("shareRss").yes() || q.get("shareOpml").yes();
-        (
-            format!("/feeds/searches/{i}"),
-            text(q.get("name").str()),
-            if shared { "Shared".into() } else { String::new() },
-        )
-    });
+    let views = here.site.conf.get("queries").items().enumerate();
+    let views =
+        views.map(|(i, q)| (format!("/feeds/searches/{i}"), text(q.get("name").str()), String::new()));
     more(
         &mut out,
         "Kept views",
-        "“Keep this view” in a list's menu remembers a search or a feed, and can share it.",
+        "“Keep this view” in a list's menu remembers a search or a feed.",
         views.collect(),
     );
     Ok(page(here, "Manage feeds", &out))
@@ -914,7 +908,7 @@ fn change_list(here: &Here, how: impl FnOnce(&mut Vec<Val>)) -> Result<()> {
     })
 }
 
-/// A kept view: a list with a name, that others can read if its owner wants.
+/// A kept view: a list with a name.
 fn search(here: &Here, req: &Req, n: Option<usize>) -> Result<Res> {
     let none = Val::Null;
     let q = n.map_or(Ok(&none), |n| kept(here, n))?;
@@ -953,41 +947,10 @@ fn search(here: &Here, req: &Req, n: Option<usize>) -> Result<Res> {
         &[("", "As usual"), ("DESC", "Newest first"), ("ASC", "Oldest first")],
     );
     out += "</div>";
-    out += &check("shareRss", "Everybody with the address can read it", q.get("shareRss").yes());
-    out +=
-        &check("shareOpml", "Everybody with the address can take over its feeds", q.get("shareOpml").yes());
-    out += &field("description", "Description for others", &plain(q.get("description").str()), "");
-    let token = q.get("token").str();
-    if let Some(n) = n.filter(|_| !token.is_empty()) {
-        let base = format!("{}/api/query?user={}&t={token}&f=", req.origin(), here.site.user.name);
-        let mut to = |on: bool, all: &[(&str, &str)]| {
-            for (format, words) in all.iter().filter(|_| on) {
-                let url = esc(&format!("{base}{format}")).to_string();
-                add!(out, "<p><a href=\"{url}\">{words}</a><br><small class=\"wrap\">{url}</small></p>");
-            }
-        };
-        to(q.get("shareRss").yes(), &[("html", "Page"), ("rss", "RSS"), ("greader", "JSON")]);
-        to(q.get("shareOpml").yes(), &[("opml", "Feeds")]);
-        out += &check("new_token", "New address: the old one stops working", false);
-        out += &(send("Save") + "</form>");
-        out += &button(
-            &format!("/feeds/searches/{n}/delete"),
-            "danger",
-            "delete",
-            "Delete",
-            &format!("Delete “{name}”?"),
-        );
-    } else {
-        out += &(send("Save") + "</form>");
-        if let Some(n) = n {
-            out += &button(
-                &format!("/feeds/searches/{n}/delete"),
-                "danger",
-                "delete",
-                "Delete",
-                &format!("Delete “{name}”?"),
-            );
-        }
+    out += &(send("Save") + "</form>");
+    if let Some(n) = n {
+        let ask = format!("Delete “{name}”?");
+        out += &button(&format!("/feeds/searches/{n}/delete"), "danger", "delete", "Delete", &ask);
     }
     Ok(page(here, &name, &out))
 }
@@ -1003,20 +966,12 @@ fn keep_search(here: &Here, n: &str, form: &Form) -> Result<Res> {
     q.put("get", list.clone());
     q.put("order", Some(get("order")).filter(|o| matches!(*o, "ASC" | "DESC")));
     q.put("state", get("state").parse::<i64>().ok().filter(|s| (1..=3).contains(s)));
-    q.put("description", some("description"));
-    for name in ["shareRss", "shareOpml"] {
-        q.put(name, form.has(name).then_some(true));
-    }
-    let shared = form.has("shareRss") || form.has("shareOpml");
-    if shared && (q.get("token").is_null() || form.has("new_token")) {
-        q.put("token", util::token(40));
-    }
     let at = n.unwrap_or(here.site.conf.get("queries").items().count());
     change_list(here, |all| match all.get_mut(at) {
         Some(one) => *one = q,
         None => all.push(q),
     })?;
-    Ok(said(if shared { format!("/feeds/searches/{at}") } else { "/feeds/manage".into() }, "Saved."))
+    Ok(said("/feeds/manage", "Saved."))
 }
 
 // ---------------------------------------------------------- numbers and log
@@ -1100,7 +1055,7 @@ fn export(here: &Here, what: &str) -> Result<Res> {
     if what == "feeds.opml" {
         let tree = store::tree(&db)?;
         drop(db);
-        let opml = share::opml(&user.name, &tree, None, true, true);
+        let opml = share::opml(&user.name, &tree);
         return Ok(Res::xml("text/x-opml; charset=utf-8", opml).attach("feeds.opml"));
     }
     let (of, kind, title) = match what {
@@ -1114,7 +1069,7 @@ fn export(here: &Here, what: &str) -> Result<Res> {
     };
     let ids = Pick { of, ..Pick::default() }.ids(&db)?;
     drop(db);
-    Ok(share::json(user.clone(), ids, &kind, &title, true)?.attach(what))
+    Ok(share::json(user.clone(), ids, &kind, &title)?.attach(what))
 }
 
 /// A list of feeds, articles as JSON, or an archive with both.
@@ -1305,43 +1260,4 @@ fn settings(here: &Here, form: &Form) -> Result<()> {
             }
         }
     })
-}
-
-/// The page of a view that its owner shares: `f=html`.
-pub fn shared(
-    site: &super::Site,
-    view: &super::view::View,
-    title: &str,
-    about: &str,
-    rss: &str,
-) -> Result<Res> {
-    let db = site.user.db();
-    let ids = view.ids(&db)?;
-    let entries = store::entries(&db, &ids, "substr(content,1,8000)")?;
-    let feeds = store::feeds(&db)?;
-    drop(db);
-    let mut out = format!(
-        "<header class=\"title\"><h1>{}</h1>{}</header><p class=\"dim\">{}</p><ul class=\"items\">",
-        text(title),
-        icon_link(rss, "rss-feed", "RSS"),
-        text(about)
-    );
-    for e in &entries {
-        let link = plain(e.link());
-        let link = if store::web(&link) { link } else { String::new() };
-        let feed = feeds.iter().find(|f| f.id == e.feed).map_or(String::new(), |f| text(f.title()));
-        add!(
-            out,
-            "<li><a href=\"{}\" rel=\"noreferrer\"><b class=\"name\">{}</b><span class=\"by\">{feed} · {}</span><span class=\"gist\">{}</span></a></li>",
-            esc(&link),
-            text(&e.title()),
-            ago(site, e.date),
-            esc(&gist(&e.content).0)
-        );
-    }
-    out += "</ul>";
-    if entries.is_empty() {
-        out += &web::empty("inbox", "No articles.");
-    }
-    Ok(web::page_with(None, web::At::Alone, &plain(title), &out, "shared", &super::web::FILES))
 }

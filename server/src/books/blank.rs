@@ -41,10 +41,6 @@ pub fn make(library: &Path, config: &Path) -> Result<()> {
                  mp3,mp4,m4a,m4b,ogg,opus,flac,wav",
             ],
         )?;
-        let guest = "INSERT INTO user (name, role, sidebar_view, default_language, denied_tags, allowed_tags,
-                view_settings, kobo_only_shelves_sync)
-             VALUES ('Guest', ?, ?, 'all', '', '', '{}', 0)";
-        db.execute(guest, [people::GUEST, sees])?;
         db.execute("INSERT INTO registration (domain, allow) VALUES ('%.%', 1)", []).map(|_| ())
     })
 }

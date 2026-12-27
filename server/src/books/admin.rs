@@ -7,7 +7,7 @@ use rusqlite::types::Value;
 
 use super::library;
 use super::pages::size;
-use super::people::{GUEST, ROLES, SWITCHES};
+use super::people::{ROLES, SWITCHES};
 use super::users::names;
 use super::{Books, Me, Settings};
 use crate::add;
@@ -81,9 +81,8 @@ const NUMBERS: [(&str, &str, i64, i64); 4] = [
 ];
 
 /// Those that are on or off.
-const SWITCH: [(&str, &str, &str); 13] = [
-    ("Visitors", "config_anonbrowse", "Look around without an account, with the rights of Guest"),
-    ("Visitors", "config_public_reg", "Make an account oneself (mail addresses are not checked)"),
+const SWITCH: [(&str, &str, &str); 12] = [
+    ("Signing up", "config_public_reg", "Make an account oneself (mail addresses are not checked)"),
     ("Books", "config_uploading", "Add books and files"),
     ("Books", "config_embed_metadata", "Write the library's details into downloaded KEPUBs"),
     ("Books", "config_unicode_filename", "Name folders and files with the letters a to z only"),
@@ -100,7 +99,6 @@ const SWITCH: [(&str, &str, &str); 13] = [
 fn settings(db: &Connection, me: &Me) -> Result<String> {
     let set = &me.set;
     let on = |name: &str| match name {
-        "config_anonbrowse" => set.anonymous,
         "config_public_reg" => set.registration,
         "config_uploading" => set.uploading,
         "config_embed_metadata" => set.embed,
@@ -116,7 +114,7 @@ fn settings(db: &Connection, me: &Me) -> Result<String> {
     };
     let mut out =
         String::from("<form method=\"post\"><div class=\"box\"><h2>Books</h2><div class=\"fields\">");
-    out += &field("config_title", "Name of the OPDS catalogue", &set.name, " maxlength=\"100\"");
+    out += &field("config_title", "Name of the OPDS catalog", &set.name, " maxlength=\"100\"");
     for ((name, words, least, most), now) in
         NUMBERS[..3].iter().zip([set.per_page, set.random, set.authors_max as i64])
     {
@@ -151,8 +149,8 @@ fn settings(db: &Connection, me: &Me) -> Result<String> {
     part("Books", &mut out);
     out += "</div><div class=\"box\"><h2>Kobo</h2>";
     part("Kobo", &mut out);
-    out += "</div><div class=\"box\"><h2>Visitors</h2>";
-    part("Visitors", &mut out);
+    out += "</div><div class=\"box\"><h2>Signing up</h2>";
+    part("Signing up", &mut out);
     let domains = |allow: i64| -> Result<String> {
         let all = library::rows(
             db,
@@ -179,7 +177,7 @@ fn settings(db: &Connection, me: &Me) -> Result<String> {
     for (bit, name, words) in ROLES {
         out += &check(name, words, set.role & bit != 0);
     }
-    out += "</div><h3>Lists in the OPDS catalogue</h3><div class=\"checks\">";
+    out += "</div><h3>Lists in the OPDS catalog</h3><div class=\"checks\">";
     for (bit, words) in SWITCHES {
         out += &check(&format!("show_{bit}"), words, set.sees & bit != 0);
     }
@@ -216,7 +214,7 @@ fn store(db: &Connection, me: &Me, form: &Form) -> Result<()> {
     all.push(("config_upload_formats", formats.join(",").into()));
     all.push(("config_title_regex", Settings::rule(&names(&get("articles"))).into()));
     let role: i64 = ROLES.iter().filter(|r| form.has(r.1)).map(|r| r.0).sum();
-    all.push(("config_default_role", (role & !GUEST).into()));
+    all.push(("config_default_role", role.into()));
     let known: i64 = SWITCHES.iter().map(|s| s.0).sum();
     let sees: i64 = SWITCHES.iter().filter(|s| form.has(&format!("show_{}", s.0))).map(|s| s.0).sum();
     all.push(("config_default_show", (me.set.sees & !known | sees).into()));

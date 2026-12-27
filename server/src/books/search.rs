@@ -37,7 +37,7 @@ impl Asked {
         self.args.push((name, value));
     }
 
-    pub fn read(look: &Look, me: &Me) -> Result<Asked> {
+    pub fn read(look: &Look) -> Result<Asked> {
         let mut asked = Asked { filter: "1".into(), args: vec![], archived: false };
         let get = |name: &str| Some(look.get(name)).filter(|v| !v.is_empty()).map(str::to_string);
         if let Some(q) = get("q") {
@@ -61,13 +61,11 @@ impl Asked {
                 }
             }
         }
-        let guest = me.user.guest() || me.account.is_none();
         let more = match look.get("show") {
             "" => String::new(),
-            _ if guest => bail!(Status(403)),
             "finished" => FINISHED.into(),
-            "reading" => format!("{} AND NOT {FINISHED}", library::has("place")),
-            "unread" => format!("NOT {} AND NOT {FINISHED}", library::has("place")),
+            "reading" => format!("{} AND NOT {} AND NOT {FINISHED}", library::begun(), library::over()),
+            "unread" => format!("NOT {} AND NOT {FINISHED}", library::begun()),
             "favorites" => library::has("favorite"),
             "downloaded" => "b.id IN (SELECT book_id FROM downloads WHERE user_id = :me)".into(),
             "archived" => {
@@ -174,7 +172,7 @@ impl Asked {
 }
 
 /// The names of all fields one can search by, with their words.
-pub fn words(me: &Me) -> Vec<(String, String)> {
+pub fn words() -> Vec<(String, String)> {
     let mut all: Vec<(String, String)> = [
         ("title", "Title"),
         ("authors", "Author"),
@@ -191,9 +189,7 @@ pub fn words(me: &Me) -> Vec<(String, String)> {
         all.push((name.into(), words.into()));
         all.push((format!("without_{name}"), format!("Without {}", words.to_lowercase())));
     }
-    if !me.user.guest() {
-        all.push(("read_status".into(), "Finished".into()));
-    }
+    all.push(("read_status".into(), "Finished".into()));
     all
 }
 
@@ -206,7 +202,7 @@ impl Books {
         let stars: Vec<(String, String)> =
             (1..=5).map(|n| (n.to_string(), format!("{n} star{}", if n == 1 { "" } else { "s" }))).collect();
         let pairs = |all: &[(&str, &str)]| all.iter().map(|(v, w)| (v.to_string(), w.to_string())).collect();
-        for (name, words) in self::words(me) {
+        for (name, words) in self::words() {
             plain.0.retain(|a| a.0 != name);
             let list = name.strip_prefix("without_").unwrap_or(&name);
             let mut choices: Vec<(String, String)> = match &*name {

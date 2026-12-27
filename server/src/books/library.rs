@@ -468,7 +468,7 @@ pub fn mark(db: &Connection, me: &Me, books: &mut [Book]) -> Result<()> {
         b.read = read.get(&b.id).copied().unwrap_or(0);
         b.archived = archived.contains(&b.id);
     }
-    if me.account.is_none() || me.user.guest() {
+    if me.account.is_none() {
         return Ok(());
     }
     let sql = "SELECT value ->> 'all', at FROM own.sync
@@ -495,9 +495,21 @@ pub const OPENED: &str = "LEFT JOIN (SELECT CAST(substr(doc, 6) AS TEXT) AS uuid
 
 /// The condition for books with something of this kind in the account.
 pub fn has(kind: &str) -> String {
-    format!(
-        "b.uuid IN (SELECT substr(doc, 6) FROM own.sync WHERE me = :own AND kind = '{kind}' AND value NOT NULL)"
-    )
+    known(&format!("kind = '{kind}' AND value NOT NULL"))
+}
+
+fn known(what: &str) -> String {
+    format!("b.uuid IN (SELECT substr(doc, 6) FROM own.sync WHERE me = :own AND {what})")
+}
+
+/// The condition for books that were opened, here or on a device.
+pub fn begun() -> String {
+    known("kind IN ('place', 'opened') AND value NOT NULL")
+}
+
+/// The condition for books that were read to their end.
+pub fn over() -> String {
+    known("kind = 'place' AND value ->> '$.all' >= 0.99")
 }
 
 fn ids(books: &[Book]) -> String {

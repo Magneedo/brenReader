@@ -1,7 +1,7 @@
 //! One article, on the paper and in the letters its reader chose, with its
 //! highlights, bookmarks and notes.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde_json::{Value, json};
 
 use super::ask::Web;
@@ -37,10 +37,7 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
         let db = here.site.user.db();
         let e = store::entries(&db, &[id], "content")?.pop().ok_or(Status(404))?;
         let feed = store::feed_by_id(&db, e.feed)?.ok_or(Status(404))?;
-        if here.site.stranger && feed.priority <= store::HIDDEN {
-            bail!(Status(403));
-        }
-        let (tree, labels) = (here.site.tree(&db)?, store::labels(&db)?);
+        let (tree, labels) = (store::tree(&db)?, store::labels(&db)?);
         let view = way.view(here, &args, &tree, &labels)?;
         let near = |back: bool| -> Result<Option<i64>> {
             let pick = view.pick();
@@ -64,15 +61,12 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
     let link = if store::web(&link) { link } else { String::new() };
     // Opening it is reading it, unless the browser only looks ahead.
     let ahead = ["sec-purpose", "purpose"].iter().any(|h| req.header(h).is_some());
-    if let Some(me) = here.me
-        && req.own()
-        && !ahead
-    {
+    if req.own() && !ahead {
         if !e.read && here.site.conf.get("mark_when").get("article").yes() {
             store::mark_read(&here.site.user.db(), &[id], true)?;
             e.read = true;
         }
-        server().apply(me, &[Change::new(&format!("article:{id}"), "opened", "", json!(true))])?;
+        server().apply(here.me, &[Change::new(&format!("article:{id}"), "opened", "", json!(true))])?;
     }
 
     // From the site when asked to, or always for this feed, unless its text
@@ -80,7 +74,7 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
     let always = loads_full(here, &feed)?;
     let whole = !e.attrs.get("full_content_delimiter").is_null();
     let full = match args.get("full") {
-        "1" => here.me.is_some(),
+        "1" => true,
         "0" => false,
         _ => always && !whole,
     } && !link.is_empty();
@@ -100,14 +94,15 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
     let own = |more: &[(&str, &str)]| way.at(&format!("/feeds/{id}"), &[more, &[("t", &t)]].concat());
     let to = |id: i64| way.at(&format!("/feeds/{id}"), &[("t", &t)]);
     let list = format!("{}#a{id}", way.to());
-    let look = Reading::of(here.me);
+    let look = Reading::of(Some(here.me));
     let title = super::plain(&e.title());
 
     let mut out = String::with_capacity(body.len() + 8192);
     add!(
         out,
-        "<header class=\"bar top\" id=\"bar\">{}<span class=\"grow\"></span>",
-        icon_link(&list, "arrow-back", "Back")
+        "<header class=\"bar top\" id=\"bar\">{}<b class=\"grow line\" id=\"name\" aria-hidden=\"true\">{}</b>",
+        icon_link(&list, "arrow-back", "Back"),
+        esc(&title)
     );
     for (id, name, drawing, words) in [
         (before, "before", "keyboard-arrow-up", "Previous article"),
@@ -123,25 +118,23 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
         }
     }
     let mark = |what: &str, back: &str| format!("/feeds/mark?do={what}&id={id}&back={}", util::encode(back));
-    if here.me.is_some() {
-        let this = own(&[]);
-        out += &match e.star {
-            true => act(&mark("unstar", &this), "icon", "star", "Star", ""),
-            false => act(&mark("star", &this), "icon", "star-border", "Star", ""),
+    let this = own(&[]);
+    out += &match e.star {
+        true => act(&mark("unstar", &this), "icon", "star", "Star", ""),
+        false => act(&mark("star", &this), "icon", "star-border", "Star", ""),
+    };
+    if !link.is_empty() {
+        let (drawing, on, to) = match full {
+            true => ("article", " on", own(&[("full", "0")])),
+            false => ("article-outlined", "", own(&[("full", "1")])),
         };
-        if !link.is_empty() {
-            let (drawing, on, to) = match full {
-                true => ("article", " on", own(&[("full", "0")])),
-                false => ("article-outlined", "", own(&[("full", "1")])),
-            };
-            let words = "Full text from the site";
-            add!(
-                out,
-                "<a class=\"icon{on}\" id=\"full\" href=\"{}\" aria-label=\"{words}\" title=\"{words}\">{}</a>",
-                esc(&to),
-                icon(drawing)
-            );
-        }
+        let words = "Full text from the site";
+        add!(
+            out,
+            "<a class=\"icon{on}\" id=\"full\" href=\"{}\" aria-label=\"{words}\" title=\"{words}\">{}</a>",
+            esc(&to),
+            icon(drawing)
+        );
     }
     if !link.is_empty() {
         add!(
@@ -152,70 +145,71 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
             icon("open-in-browser")
         );
     }
-    if here.me.is_some() {
-        // Shown by the script that makes them work.
-        for (name, drawing, words) in
-            [("bookmark", "bookmark-add", "Bookmark"), ("marks", "bookmarks", "Highlights and bookmarks")]
-        {
-            add!(
-                out,
-                "<button class=\"icon\" id=\"{name}\" aria-label=\"{words}\" title=\"{words}\" hidden>{}</button>",
-                icon(drawing)
-            );
-        }
-        let kept = format!(
-            "<form method=\"post\" class=\"always\" action=\"{}&amp;feed={}\">\
-             <button aria-pressed=\"{always}\"><span>Always load the full text<small>For feeds that only send a summary.</small>\
-             </span><i></i></button></form>",
-            esc(&mark(if always { "short" } else { "full" }, &own(&[]))),
-            feed.id
+    // Shown by the script that makes them work.
+    for (name, drawing, words) in
+        [("bookmark", "bookmark-add", "Bookmark"), ("marks", "bookmarks", "Highlights and bookmarks")]
+    {
+        add!(
+            out,
+            "<button class=\"icon\" id=\"{name}\" aria-label=\"{words}\" title=\"{words}\" hidden>{}</button>",
+            icon(drawing)
         );
-        out += &menu("text-format", "Reading settings", &(look.form(&own(&[]), false) + &kept));
-        let mut more = String::new();
-        for l in &labels {
-            let on = !e.labels.get(&l.id.to_string()).is_null();
-            add!(
-                more,
-                "<button name=\"{}\" value=\"{}\"{}>{}{}</button>",
-                if on { "off" } else { "name" },
-                if on { l.id.to_string() } else { text(&l.name) },
-                if on { " aria-pressed=\"true\"" } else { "" },
-                icon(if on { "check" } else { "label" }),
-                text(&l.name)
-            );
-        }
-        let back = util::encode(&own(&[])).to_string();
-        let unread = act(&mark("unread", &way.to()), "", "mark-email-unread", "Keep unread and close", "");
-        let more = format!(
-            "{unread}<button id=\"copy\" hidden>{}Copy the link</button>\
-             <form method=\"post\" action=\"/feeds/label?id={id}&amp;back={}\"><h2>Labels</h2>{more}</form>\
-             <form method=\"post\" class=\"new\" action=\"/feeds/label?id={id}&amp;back={}\">\
-             <input name=\"name\" placeholder=\"New label\" aria-label=\"New label\" maxlength=\"191\" required>\
-             <button class=\"icon\" aria-label=\"Add the label\">{}</button></form>",
-            icon("link"),
-            esc(&back),
-            esc(&back),
-            icon("add")
-        );
-        out += &menu("more-vert", "More", &more);
     }
+    let kept = format!(
+        "<form method=\"post\" class=\"always\" action=\"{}&amp;feed={}\">\
+         <button aria-pressed=\"{always}\"><span>Always load the full text<small>For feeds that only send a summary.</small>\
+         </span><i></i></button></form>",
+        esc(&mark(if always { "short" } else { "full" }, &own(&[]))),
+        feed.id
+    );
+    out += &menu("text-format", "Reading settings", &(look.form(&own(&[]), false) + &kept));
+    let mut more = String::new();
+    for l in &labels {
+        let on = !e.labels.get(&l.id.to_string()).is_null();
+        add!(
+            more,
+            "<button name=\"{}\" value=\"{}\"{}>{}{}</button>",
+            if on { "off" } else { "name" },
+            if on { l.id.to_string() } else { text(&l.name) },
+            if on { " aria-pressed=\"true\"" } else { "" },
+            icon(if on { "check" } else { "label" }),
+            text(&l.name)
+        );
+    }
+    let back = util::encode(&own(&[])).to_string();
+    let unread = act(&mark("unread", &way.to()), "", "mark-email-unread", "Keep unread and close", "");
+    let browser = match link.is_empty() {
+        true => String::new(),
+        false => format!(
+            "<a id=\"browser\" href=\"{}\" target=\"_blank\" rel=\"noreferrer\">{}Open in the browser</a>",
+            esc(&link),
+            icon("open-in-browser")
+        ),
+    };
+    let more = format!(
+        "{browser}<button id=\"copy\" hidden>{}Copy the link</button>{unread}\
+         <form method=\"post\" action=\"/feeds/label?id={id}&amp;back={}\"><h2>Labels</h2>{more}</form>\
+         <form method=\"post\" class=\"new\" action=\"/feeds/label?id={id}&amp;back={}\">\
+         <input name=\"name\" placeholder=\"New label\" aria-label=\"New label\" maxlength=\"191\" required>\
+         <button class=\"icon\" aria-label=\"Add the label\">{}</button></form>",
+        icon("link"),
+        esc(&back),
+        esc(&back),
+        icon("add")
+    );
+    out += &menu("more-vert", "More", &more);
     out += "</header>";
 
-    let marks = match here.me {
-        Some(me) => {
-            let all = server().sync.of(me, &format!("article:{id}"))?;
-            let place = all.iter().find(|c| c.kind == "place").map(Change::json);
-            let all: Vec<Value> = all.iter().filter(|c| c.kind == "mark").map(Change::json).collect();
-            format!(
-                " data-doc=\"article:{id}\" data-now=\"{}\" data-color=\"{}\" data-marks=\"{}\" data-place=\"{}\"",
-                server().sync.now(me)?,
-                look.color,
-                esc(&Value::from(all).to_string()),
-                esc(&json!(place).to_string())
-            )
-        }
-        None => String::new(),
-    };
+    let all = server().sync.of(here.me, &format!("article:{id}"))?;
+    let place = all.iter().find(|c| c.kind == "place").map(Change::json);
+    let all: Vec<Value> = all.iter().filter(|c| c.kind == "mark").map(Change::json).collect();
+    let marks = format!(
+        " data-doc=\"article:{id}\" data-now=\"{}\" data-color=\"{}\" data-marks=\"{}\" data-place=\"{}\"",
+        server().sync.now(here.me)?,
+        look.color,
+        esc(&Value::from(all).to_string()),
+        esc(&json!(place).to_string())
+    );
     let mut by = vec![format!("<a href=\"/feeds?get=f_{}\">{}</a>", feed.id, text(feed.title()))];
     by.extend(Some(e.authors().join(", ")).filter(|a| !a.is_empty()).map(|a| text(&a)));
     by.push(format!("<time>{}</time>", ago(&here.site, e.date)));
@@ -245,16 +239,14 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
     }
     let words = body.split('<').map(|p| p.split_once('>').map_or(p, |p| p.1).split_whitespace().count());
     add!(out, "</article><p id=\"left\" data-words=\"{}\"></p>", words.sum::<usize>());
-    if here.me.is_some() {
-        for (name, drawing) in [
-            ("Highlight", "border-color"),
-            ("Note", "edit-note"),
-            ("Copy", "copy"),
-            ("Lookup", "travel-explore"),
-            ("Cancel", "close"),
-        ] {
-            add!(out, "<template id=\"icon-{name}\">{}</template>", icon(drawing));
-        }
+    for (name, drawing) in [
+        ("Highlight", "border-color"),
+        ("Note", "edit-note"),
+        ("Copy", "copy"),
+        ("Lookup", "travel-explore"),
+        ("Cancel", "close"),
+    ] {
+        add!(out, "<template id=\"icon-{name}\">{}</template>", icon(drawing));
     }
     out += &web::keys(&[
         ("n  p", "Next / previous article"),
@@ -273,7 +265,7 @@ pub fn page(here: &Here, req: &Req, id: i64) -> Result<Res> {
     let nonce = util::token(20);
     add!(out, "<style nonce=\"{nonce}\">{}</style>", look.style());
     let class = format!("reading {}", look.class());
-    let res = web::page_with(here.me, At::Alone, &title, &out, &class, &FILES);
+    let res = web::page_with(Some(here.me), At::Alone, &title, &out, &class, &FILES);
     Ok(res.with("Content-Security-Policy", policy(&nonce)))
 }
 

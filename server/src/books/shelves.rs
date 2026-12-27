@@ -48,13 +48,13 @@ impl Shelf {
     }
 
     pub fn visible(&self, me: &Me) -> bool {
-        self.public || (self.owner == me.user.id && !me.user.guest())
+        self.public || self.owner == me.user.id
     }
 
     pub fn editable(&self, me: &Me) -> bool {
         match self.public {
             true => me.user.may(people::PUBLIC_SHELVES),
-            false => self.owner == me.user.id && !me.user.guest(),
+            false => self.owner == me.user.id,
         }
     }
 }
@@ -138,11 +138,7 @@ impl Books {
         );
         let row = |r: &Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?));
         let counts: HashMap<i64, i64> = library::rows(&db, &sql, me, &[], row)?.into_iter().collect();
-        let new = match me.user.guest() {
-            true => String::new(),
-            false => icon_link("/library/shelf/new", "add", "New shelf"),
-        };
-        let mut out = title("Shelves", &new);
+        let mut out = title("Shelves", &icon_link("/library/shelf/new", "add", "New shelf"));
         let all = all(&db, me)?;
         if all.is_empty() {
             out += &web::empty("bookmarks", "Shelves collect books for a topic, a trip or your Kobo.");
@@ -177,9 +173,6 @@ impl Books {
 
     /// A new shelf, or name, rights, order and books of one there is.
     pub fn edit_shelf(&self, req: &mut Req, me: &Me, id: i64) -> Result<Res> {
-        if me.user.guest() {
-            bail!(Status(403));
-        }
         let mut shelf = match id {
             0 => Shelf { owner: me.user.id, ..Shelf::default() },
             id => editable(&*self.db()?, me, id)?,

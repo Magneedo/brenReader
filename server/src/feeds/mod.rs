@@ -33,7 +33,6 @@ use crate::session::Keeper;
 use crate::time::Zone;
 use crate::util;
 use conf::{Conf, Val};
-use store::Category;
 
 pub struct Rss {
     data: PathBuf,
@@ -58,8 +57,6 @@ pub struct Site {
     pub conf: Arc<Conf>,
     pub system: Arc<Conf>,
     pub zone: Arc<Zone>,
-    /// Whether nobody knows who asks: hidden feeds are none of their business.
-    pub stranger: bool,
 }
 
 /// Parameters; when one is there twice the last one counts.
@@ -201,7 +198,7 @@ impl Rss {
             }
             held.1.clone()
         };
-        Ok(Site { user, conf, system, zone, stranger: false })
+        Ok(Site { user, conf, system, zone })
     }
 
     /// Whose key for the Fever interface this is.
@@ -214,18 +211,6 @@ impl Rss {
             }
         }
         Ok(None)
-    }
-}
-
-impl Site {
-    /// All categories with the feeds that whoever asks may know of.
-    pub fn tree(&self, db: &Connection) -> Result<Vec<Category>> {
-        let mut all = store::tree(db)?;
-        if self.stranger {
-            all.iter_mut().for_each(|c| c.feeds.retain(|f| f.priority > store::HIDDEN));
-            all.retain(|c| !c.feeds.is_empty());
-        }
-        Ok(all)
     }
 }
 
@@ -248,7 +233,6 @@ impl App for &'static Rss {
         match req.path.as_str() {
             path if path.starts_with("/api/greader.php") => greader::serve(self, req),
             "/api/fever.php" => fever::serve(self, req),
-            "/api/query" => share::query(self, req),
             path if path.starts_with("/icon/") => icons::serve(self, req),
             _ => bail!(Status(404)),
         }

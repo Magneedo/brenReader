@@ -1,7 +1,6 @@
 //! A choice of articles: which ones, in which order, and what that is called.
 
 use anyhow::{Result, bail};
-use rusqlite::Connection;
 
 use super::conf::Val;
 use super::query::{Query, Reader};
@@ -27,7 +26,6 @@ pub struct View {
     pub from: i64,
     pub min: i64,
     pub max: i64,
-    pub stranger: bool,
 }
 
 /// Orders that an address may ask for.
@@ -114,7 +112,7 @@ impl View {
                 (l.name.clone(), l.unread)
             }
             Of::AnyLabel => ("Labels".into(), labels.iter().map(|l| l.unread).sum()),
-            Of::Star => ("Favourites".into(), main),
+            Of::Star => ("Starred".into(), main),
             Of::Important => ("Important".into(), unread(tree, store::IMPORTANT)),
             Of::Every => ("All, hidden ones too".into(), main),
             _ => (String::new(), main),
@@ -139,16 +137,18 @@ impl View {
         // The feed's or the category's own order, or else the usual one.
         let pick = |wanted: &'static str, own: &str, all: &str| {
             let own = usual.get(own).str();
-            let all = if own.is_empty() { text(all) } else { own };
+            let all = if own.is_empty() { all } else { own };
             let wanted = args.get(wanted);
             (
                 if wanted.is_empty() { all.to_string() } else { wanted.to_string() },
                 wanted.is_empty() || wanted == all,
             )
         };
-        let (sort, _) = pick("sort", "defaultSort", "sort");
-        let sort = if SORTS.contains(&&*sort) { sort } else { "id".into() };
-        let (order, as_usual) = pick("order", "defaultOrder", "sort_order");
+        // Accounts from before 0.4.0 have "id" written down, which nobody chose.
+        let by = Some(text("sort")).filter(|by| *by != "id").unwrap_or("date");
+        let (sort, _) = pick("sort", "defaultSort", by);
+        let sort = if SORTS.contains(&&*sort) { sort } else { "date".into() };
+        let (order, as_usual) = pick("order", "defaultOrder", text("sort_order"));
         let then_up = (text("secondary_sort_order") == "ASC") == as_usual;
 
         let most = conf.get("max_posts_per_rss").int().unwrap_or(400);
@@ -161,7 +161,7 @@ impl View {
             name,
             unread,
             state,
-            query: self::search(site, &search, !site.stranger)?,
+            query: self::search(site, &search, true)?,
             search,
             sort,
             up: order == "ASC",
@@ -171,7 +171,6 @@ impl View {
             from: args.int("cid").max(0),
             min: if hours > 0 { (time::now() - hours.min(1 << 30) * 3600).max(1) * 1_000_000 } else { 0 },
             max: args.int("idMax").max(0),
-            stranger: site.stranger,
         })
     }
 
@@ -188,11 +187,6 @@ impl View {
             limit: self.count,
             skip: self.skip,
             since: 0,
-            stranger: self.stranger,
         }
-    }
-
-    pub fn ids(&self, db: &Connection) -> Result<Vec<i64>> {
-        self.pick().ids(db)
     }
 }

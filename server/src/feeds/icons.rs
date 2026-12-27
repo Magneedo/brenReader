@@ -19,7 +19,8 @@ const GOOD: i64 = 20;
 /// Larger ones are no icons.
 const LARGEST: usize = 1 << 20;
 
-/// A feed's picture.
+/// A feed's picture. Apps ask for it without signing in; its name says nothing
+/// and cannot be guessed, it is only in what somebody with an account sees.
 pub fn serve(app: &Rss, req: &Req) -> Result<Res> {
     let args = Args(req.args());
     let name = req.path.strip_prefix("/icon/").unwrap_or("");
@@ -35,8 +36,8 @@ pub fn serve(app: &Rss, req: &Req) -> Result<Res> {
     let (mime, data) = data.unwrap_or(("image/svg+xml", NONE.to_vec()));
     let tag = util::sha256(&data)[..16].to_string();
     let age = match days {
-        365 => "public, max-age=31536000, immutable".into(),
-        _ => format!("public, max-age={}", days * 86_400 + 1800),
+        365 => "private, max-age=31536000, immutable".into(),
+        _ => format!("private, max-age={}", days * 86_400 + 1800),
     };
     Ok(super::greader::guarded(Res::new(200, mime, data)).with("Cache-Control", age).tagged(&tag, req))
 }

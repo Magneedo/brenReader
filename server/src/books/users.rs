@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::people::{self, ADMIN, GUEST, PASSWORD, PUBLIC_SHELVES, ROLES, SWITCHES, User};
+use super::people::{self, ADMIN, ROLES, SWITCHES, User};
 use super::{Books, Me, Settings, kobo, languages, library};
 use crate::html::esc;
 use crate::http::{Form, Req, Status};
@@ -54,11 +54,6 @@ impl Books {
         people::user(&*self.db()?, id)
     }
 
-    /// The guest, whether visitors are let in or not.
-    pub fn guest(&self) -> Result<Option<User>> {
-        Ok(people::users(&*self.db()?)?.into_iter().find(User::guest))
-    }
-
     pub fn delete_user(&self, id: i64) -> Result<()> {
         let db = self.db()?;
         for sql in [
@@ -90,11 +85,9 @@ impl Books {
     /// is wrong. `own`: somebody's own profile, which has fewer fields.
     pub fn take(&self, user: &mut User, form: &Form, own: bool) -> Result<Option<String>> {
         let get = |n: &str| form.get(n).trim().to_string();
-        if !user.guest() {
-            match people::mail_address(&get("email")) {
-                Ok(mail) => user.email = mail,
-                Err(wrong) => return Ok(Some(wrong)),
-            }
+        match people::mail_address(&get("email")) {
+            Ok(mail) => user.email = mail,
+            Err(wrong) => return Ok(Some(wrong)),
         }
         user.language = match get("default_language") {
             code if languages::name(&code) != code => code,
@@ -104,15 +97,12 @@ impl Books {
             user.sees = if form.has(&format!("show_{bit}")) { user.sees | *bit } else { user.sees & !*bit };
         }
         if !own {
-            if !user.guest() && !get("name").is_empty() {
+            if !get("name").is_empty() {
                 user.name = get("name");
             }
             let was = user.may(ADMIN);
             for (bit, name, _) in ROLES {
                 user.role = if form.has(name) { user.role | bit } else { user.role & !bit };
-            }
-            if user.guest() {
-                user.role &= !(ADMIN | PASSWORD | PUBLIC_SHELVES);
             }
             if was && !user.may(ADMIN) {
                 let all = people::users(&*self.db()?)?;
@@ -157,9 +147,7 @@ impl Books {
         if !own {
             out += "<h3>Rights</h3><div class=\"checks\">";
             for (bit, name, words) in ROLES {
-                if !(user.guest() && matches!(bit, ADMIN | PASSWORD | PUBLIC_SHELVES)) {
-                    out += &check(name, words, user.may(bit));
-                }
+                out += &check(name, words, user.may(bit));
             }
             out += "</div><div class=\"fields\">";
             let many = " data-names=\"tags\" data-many";
@@ -167,17 +155,16 @@ impl Books {
             out += &field("denied_tags", "No books with one of these tags", &user.denied_tags, many);
             out += "</div>";
         }
-        out += "<input type=\"hidden\" name=\"lists\" value=\"1\"><details><summary>Lists in the OPDS catalogue</summary><div class=\"checks\">";
+        out += "<input type=\"hidden\" name=\"lists\" value=\"1\"><details><summary>Lists in the OPDS catalog</summary><div class=\"checks\">";
         for (bit, words) in SWITCHES {
-            let own = matches!(bit, people::READ | people::ARCHIVED | people::DOWNLOADED);
-            if !matches!(bit, people::TABLE | people::RANDOM_ROW) && !(user.guest() && own) {
+            if !matches!(bit, people::TABLE | people::RANDOM_ROW) {
                 out += &check(&format!("show_{bit}"), words, user.sees & bit != 0);
             } else if user.sees & bit != 0 {
                 add!(out, "<input type=\"hidden\" name=\"show_{bit}\" value=\"on\">");
             }
         }
         out += "</div></details>";
-        if set.kobo && !user.guest() {
+        if set.kobo {
             let words = "The Kobo gets only books on shelves marked for it";
             out += &check("kobo_only_shelves_sync", words, user.only_shelves);
         }
@@ -189,7 +176,7 @@ impl Books {
     pub fn tie(self: &Arc<Self>, id: i64, what: &str) -> Result<&'static str> {
         let me = Me::nobody(self.settings());
         let db = self.db()?;
-        people::user(&db, id)?.filter(|u| !u.guest()).ok_or(Status(404))?;
+        people::user(&db, id)?.ok_or(Status(404))?;
         let words = match what {
             "make" => {
                 if token(&db, id)?.is_none() {
@@ -225,7 +212,7 @@ impl Books {
 /// An account as the settings want new ones.
 fn fresh(set: &Settings) -> User {
     User {
-        role: set.role & !GUEST,
+        role: set.role,
         sees: set.sees,
         language: if set.language.is_empty() { "all".into() } else { set.language.clone() },
         denied_tags: set.denied_tags.clone(),
@@ -258,7 +245,7 @@ fn save(db: &Connection, u: &mut User) -> Result<Option<String>> {
     }
     let (name, mail) = (u.name.to_lowercase(), u.email.to_lowercase());
     for other in people::users(db)?.iter().filter(|o| o.id != u.id) {
-        if other.name.to_lowercase() == name || (name == "guest" && !u.guest()) {
+        if other.name.to_lowercase() == name {
             return Ok(Some("There is an account of that name already.".into()));
         }
         if !mail.is_empty() && other.email.to_lowercase() == mail {

@@ -67,6 +67,8 @@ pub enum Ask {
 pub enum Leave {
     Off,
     Restart,
+    /// `kobo/start` shares the drive over USB then.
+    Computer,
 }
 
 #[derive(Default)]
@@ -400,9 +402,18 @@ impl App {
     /// The ways out of here, in Settings.
     pub(super) fn leave_section(&mut self, ui: &mut Ui, c: &mut Column) {
         let mut wrap = Wrap::new(c.rest(), 40.0);
-        if let Some(i) = wrap.buttons(ui, &["Restart", "Switch off"], Kind_::Outlined) {
-            let how = [Leave::Restart, Leave::Off][i];
-            self.device.ask = Some(Ask::Leave(how));
+        let all = ["Connect to a computer", "Restart", "Switch off"];
+        match wrap.buttons(ui, &all, Kind_::Outlined) {
+            Some(0) => {
+                let text = "Books, fonts and new versions of brenReader come onto the Kobo that way. Until you eject it on the computer, you cannot read here.";
+                ui.ask(dialog_id("computer"), text, "Connect");
+            }
+            Some(1) => self.device.ask = Some(Ask::Leave(Leave::Restart)),
+            Some(_) => self.device.ask = Some(Ask::Leave(Leave::Off)),
+            None => {}
+        }
+        if ui.chosen(dialog_id("computer")).is_some() {
+            self.device.ask = Some(Ask::Leave(Leave::Computer));
         }
         c.y = wrap.bottom();
     }

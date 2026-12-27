@@ -451,13 +451,13 @@ pub const USER: &str = r#"{
 "archiving": {"keep_period": "P3M", "keep_max": 200, "keep_min": 50, "keep_favourites": true, "keep_labels": true, "keep_unreads": false},
 "ttl_default": 3600, "dynamic_opml_ttl_default": 43200, "mail_login": "", "apiPasswordHash": "", "feverKey": "",
 "posts_per_page": 20, "max_posts_per_rss": 400, "default_view": "adaptive", "default_state": 2, "show_fav_unread": false,
-"mark_updated_article_unread": false, "sort": "id", "sort_order": "DESC", "secondary_sort": "id", "secondary_sort_order": "DESC",
+"mark_updated_article_unread": false, "sort": "date", "sort_order": "DESC", "secondary_sort": "id", "secondary_sort_order": "DESC",
 "mark_when": {"article": true, "gone": false, "max_n_unread": false, "reception": false, "same_title_in_feed": false, "site": true},
 "filters": [], "queries": []}"#;
 
 /// What the system's file may leave out.
 pub const SYSTEM: &str = r#"{
-"salt": "", "title": "Feeds", "default_user": "_", "allow_anonymous": false, "api_enabled": false,
+"salt": "", "title": "Feeds", "default_user": "_", "api_enabled": false,
 "limits": {"retry_after_default": 1500, "retry_after_max": 172800, "timeout": 20, "max_inactivity": 9223372036854775807, "max_feeds": 131072,
 "max_categories": 16384, "max_search_length": 16384, "max_search_parentheses_depth": 32},
 "curl_options": [], "internal_host_allowlist": []}"#;
