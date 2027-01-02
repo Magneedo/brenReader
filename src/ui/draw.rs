@@ -129,6 +129,8 @@ enum Shape {
     /// 0xAARRGGBB.
     Fill(u32),
     Border(u32, f32),
+    /// A color as before, and over how many pixels it fades.
+    Shadow(u32, f32),
     Word(Arc<Word>, f32, u32, f32, f32),
     Picture(Arc<Picture>),
 }
@@ -169,6 +171,7 @@ impl PartialEq for Item {
             && match (&self.shape, &o.shape) {
                 (Shape::Fill(a), Shape::Fill(b)) => a == b,
                 (Shape::Border(a, w), Shape::Border(b, v)) => a == b && w == v,
+                (Shape::Shadow(a, w), Shape::Shadow(b, v)) => a == b && w == v,
                 (Shape::Word(a, s, c, x, y), Shape::Word(b, t, d, z, w)) => {
                     Arc::ptr_eq(a, b) && s == t && c == d && x == z && y == w
                 }
@@ -294,6 +297,12 @@ impl Canvas {
 
     pub fn picture(&mut self, r: Rect, clip: Rect, radius: f32, picture: &Arc<Picture>) {
         self.push(r, clip, radius, Shape::Picture(picture.clone()));
+    }
+
+    /// The shadow of a box: nothing at the edges of `r`, all of `color` from
+    /// `soft` further in. That far in the box has to cover it.
+    pub fn shadow(&mut self, r: Rect, clip: Rect, radius: f32, color: u32, soft: f32) {
+        self.push(r, clip, radius, Shape::Shadow(color, soft * self.scale));
     }
 
     /// A word whose baseline starts at (x, y).
@@ -434,6 +443,7 @@ impl Canvas {
                 Shape::Fill(color) => target.fill(item, visible, *color),
                 Shape::Border(color, width) => target.border(item, visible, *color, *width),
                 Shape::Picture(picture) => target.picture(item, visible, picture),
+                Shape::Shadow(color, soft) => target.shadow(item, visible, *color, *soft),
                 Shape::Word(word, size, color, x, y) => {
                     fonts.draw(word, *size, *x, *y, |x, y, mask| {
                         target.mask(x, y, mask, clip, *color)
@@ -605,6 +615,37 @@ impl Target<'_> {
         );
     }
 
+    fn shadow(&mut self, item: &Item, v: Area, color: u32, soft: f32) {
+        let (a, radius) = (&item.area, item.radius);
+        let alpha = (color >> 24) as f32;
+        let wide = soft.ceil() as i32;
+        let (left, right) = (a.x0 + wide, (a.x1 - wide).max(a.x0 + wide));
+        // Pixels from the nearer of two edges.
+        let depth = |at: i32, from: i32, to: i32| (at - from).min(to - 1 - at) as f32 + 0.5;
+        let cover = |depth: f32| {
+            let part = (depth / soft).clamp(0.0, 1.0);
+            (part * part * (3.0 - 2.0 * part) * alpha) as u32
+        };
+        for y in v.y0..v.y1 {
+            let down = depth(y, a.y0, a.y1);
+            if down < soft {
+                let (from, to) = (left.clamp(v.x0, v.x1), right.clamp(v.x0, v.x1));
+                let cover = cover(down);
+                let row = self.row(y, from, to);
+                row.iter_mut().for_each(|d| *d = mix(*d, color, cover));
+            }
+            for x in (v.x0..left.min(v.x1)).chain(right.max(v.x0)..v.x1) {
+                let across = depth(x, a.x0, a.x1);
+                let depth = match across.max(down) < radius {
+                    true => radius - (radius - across).hypot(radius - down),
+                    false => across.min(down),
+                };
+                let d = &mut self.row(y, x, x + 1)[0];
+                *d = mix(*d, color, cover(depth));
+            }
+        }
+    }
+
     fn mask(&mut self, x: i32, y: i32, mask: &super::text::Mask, clip: Area, color: u32) {
         let (from, to) = (x.max(clip.x0), (x + mask.width as i32).min(clip.x1));
         if from >= to {
@@ -629,6 +670,40 @@ impl Target<'_> {
                     let a = a as u32;
                     *d = mix(*d, color, ((a + (a >> 7)) * opacity) >> 8);
                 }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(feature = "kobo")))]
+mod tests {
+    use super::super::{System, Ui};
+    use super::*;
+
+    struct Nothing;
+
+    impl System for Nothing {
+        fn copy(&mut self, _: &str) {}
+        fn paste(&mut self) -> Option<String> {
+            None
+        }
+        fn open(&mut self, _: &str) {}
+    }
+
+    /// Wherever they are, also where the scale is not whole.
+    #[test]
+    fn lines_are_one_thickness() {
+        let mut ui = Ui::new(Box::new(Nothing));
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0] {
+            ui.resize(2000, 2000, scale);
+            ui.begin();
+            for at in (0..40).map(|i| i as f32 * 7.3) {
+                ui.line(rect(0.0, at, 90.0, 1.0));
+                ui.line(rect(at, 0.0, 1.0, 90.0));
+            }
+            let thick = ui.canvas.scale.round() as i32;
+            for Item { area: a, .. } in &ui.canvas.items {
+                assert_eq!((a.x1 - a.x0).min(a.y1 - a.y0), thick, "at {scale}");
             }
         }
     }

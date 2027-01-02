@@ -24,14 +24,17 @@
 .plain-page #bottom { visibility: hidden; transform: translateY(100%); }
 .reading #toast { bottom: 64px; }
 
-#next { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--back); }
-#picked { position: fixed; z-index: 6; display: flex; max-width: calc(100vw - 16px); overflow-x: auto; border: var(--edge); border-radius: var(--round); background: var(--back); }
-#picked button { flex: none; border: 0; border-radius: 0; padding: 0 14px; }
+#next { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--card); }
+#picked { position: fixed; z-index: 6; display: flex; max-width: calc(100vw - 16px); overflow-x: auto; border: var(--edge); border-radius: var(--round); background: var(--card); }
+/* Closer together on narrow phones, so that all five fit. */
+#picked button { flex: none; border: 0; border-radius: 0; padding: 0 clamp(6px, 10vw - 27px, 14px); }
+#picked > :first-child { border-radius: var(--round) 0 0 var(--round); }
+#picked > :last-child { border-radius: 0 var(--round) var(--round) 0; }
 .edge { position: absolute; inset: 0 auto 0 0; width: 22%; }
 .edge + .edge { inset: 0 0 0 auto; }
 
 .sheet .rows { margin: 0 -8px; }
-.sheet .rows button { flex: 1; justify-content: flex-start; min-width: 0; height: auto; min-height: 44px; padding: 8px; border: 0; border-radius: 8px; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
+.sheet .rows button { flex: 1; justify-content: flex-start; min-width: 0; height: auto; min-height: 44px; padding: 8px; border: 0; border-radius: var(--in); font-weight: 400; text-align: left; overflow-wrap: anywhere; }
 .sheet .rows .icon { flex: none; }
 .sheet .rows button[aria-current] { background: var(--accent); }
 .sheet .rows small { display: block; }
@@ -44,8 +47,8 @@
 .blue { --hue: #1a73e8; } .yellow { --hue: #e8b100; } .green { --hue: #2e9e44; } .pink { --hue: #d9367a; }
 .dot.blue, .dot.yellow, .dot.green, .dot.pink { background: var(--hue); }
 .colors { display: flex; gap: 8px; margin-bottom: 14px; }
-.colors button { width: 40px; padding: 0; border-radius: 20px; background: var(--hue); }
-.colors [aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
+.colors button { width: 40px; padding: 0; border: 3px solid transparent; border-radius: 20px; background: var(--hue); }
+.colors [aria-pressed="true"] { border-color: var(--text); }
 
 /* Comics */
 #stage { position: absolute; inset: 0; overflow: auto; display: flex; outline: 0; }

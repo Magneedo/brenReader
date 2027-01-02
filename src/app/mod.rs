@@ -104,7 +104,7 @@ fn page_search(ui: &mut Ui, r: &mut Rect, query: &mut Field, hint: &str) -> bool
 /// The line between those bars and the page.
 fn page_line(ui: &mut Ui, r: &mut Rect) {
     r.cut_top(4.0);
-    ui.fill(r.cut_top(1.0), 0.0, LINE);
+    ui.line(r.cut_top(1.0));
 }
 
 /// Puts things side by side, and on the next line when there is no room.
@@ -470,7 +470,7 @@ impl App {
         self.device_strip(ui, r.cut_top(device::STRIP));
         if ui.width >= 720.0 {
             let mut rail = r.cut_left(80.0);
-            ui.fill(r.cut_left(BORDER), 0.0, LINE);
+            ui.line(r.cut_left(EDGE));
             r.cut_bottom(if PAPER { ui.keyboard } else { ui.insets[2] });
             rail.cut_top(8.0);
             for page in self.menu.shown() {
@@ -479,6 +479,9 @@ impl App {
         } else {
             r.cut_bottom(if PAPER { ui.keyboard } else { ui.insets[2] });
             let mut bar = r.cut_bottom(if ui.keyboard > 0.0 { 0.0 } else { 72.0 });
+            if !PAPER {
+                ui.line(rect(bar.x, bar.y, bar.w, EDGE));
+            }
             let shown = self.menu.shown();
             let width = bar.w / shown.len() as f32;
             for page in shown {
@@ -506,7 +509,7 @@ impl App {
             ui.fill(pill, 16.0, PRESSED);
         }
         if tap.focused {
-            ui.border(pill, 16.0, if on { TEXT } else { ACCENT }, BORDER);
+            ui.border(pill, 16.0, if on { TEXT } else { MARK }, BORDER);
         }
         let color = if on { TEXT } else { DIM };
         ui.icon(pill, icon, 24.0, color);

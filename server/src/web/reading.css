@@ -1,10 +1,13 @@
 /* Reading: paper, ink and letters as the reader likes them. */
 
 body.reading { padding: 0; --head: 56px; font-size: 14px; }
-.reading.black { --back: #000000; --text: #bbbbbb; --dim: #888888; --line: #333333; }
-.reading.light { --back: #eeeeee; --text: #222222; --dim: #555555; --line: #bbbbbb; --over: #2222221a; color-scheme: light; }
-.reading.sepia { --back: #f4ecd8; --text: #5b4636; --dim: #8a7560; --line: #d5c8ae; --over: #5b46361a; color-scheme: light; }
+.reading.black { --back: #000000; --card: #111111; --text: #bbbbbb; --dim: #888888; --line: #333333; }
+.reading.light { --back: #eeeeee; --card: #ffffff; --hint: #555555; --shade: #00000033; --text: #222222; --dim: #555555; --line: #bbbbbb; --over: #2222221a; color-scheme: light; }
+.reading.sepia { --back: #f4ecd8; --card: #fdf8ec; --hint: #8a7560; --shade: #00000033; --text: #5b4636; --dim: #8a7560; --line: #d5c8ae; --over: #5b46361a; color-scheme: light; }
 .light .main, .sepia .main, .light [aria-current], .light .icon.on, .sepia .icon.on, .light #toast p, .sepia #toast p { color: #eeeeee; }
+/* On blue, the keyboard's ring is pale and keeps off the pale card. */
+:is(.light, .sepia) :is(.main, .on, [aria-current], .icon[aria-pressed="true"]):focus-visible,
+:is(.light, .sepia) #reading .segments :checked:focus-visible + span { outline-color: #eeeeee; outline-offset: -5px; }
 html:has(.reading.black) { background: #000000; }
 html:has(.reading.light) { background: #eeeeee; }
 html:has(.reading.sepia) { background: #f4ecd8; }
@@ -23,7 +26,8 @@ html:has(.reading.sepia) { background: #f4ecd8; }
 #article .by { margin: 0 0 1em calc(-0.6em - 3px); padding-left: 0.6em; border-left: 3px solid var(--line); color: var(--dim); font-style: italic; }
 #article .by a { text-decoration: none; }
 #article .by a:hover { text-decoration: underline; }
-#text { overflow-x: auto; }
+/* The padding is room for the keyboard's ring on links at the edge, which can be taller than their line. */
+#text { overflow-x: auto; margin: calc(-4px - 0.25em) -4px; padding: calc(4px + 0.25em) 4px; }
 #text > :first-child { margin-top: 0; }
 #text p, #text ul, #text ol, #text figure, #text blockquote, #text pre, #text table { margin: 0 0 0.8em; }
 #text h1, #text h2, #text h3, #text h4, #text h5, #text h6 { margin: 1.2em 0 0.5em; font-size: 1.1em; font-weight: 700; line-height: 1.3; text-align: start; }
@@ -58,7 +62,7 @@ mark.noted { border-bottom: 2px solid currentColor; }
 .colors .green { background: #2e9e44; }
 .colors .pink { background: #d9367a; }
 .colors [aria-pressed="true"] { border-color: var(--text); }
-#picked { position: fixed; z-index: 11; left: 50%; bottom: 40px; transform: translateX(-50%); display: flex; padding: 4px; border: var(--edge); border-radius: var(--box); background: var(--back); }
+#picked { position: fixed; z-index: 11; left: 50%; bottom: 40px; transform: translateX(-50%); display: flex; padding: 4px; border: var(--edge); border-radius: var(--box); background: var(--card); }
 #picked button { min-height: 40px; padding: 0 14px; border: 0; }
 @media (max-width: 599px) { #picked button { width: 56px; padding: 0; font-size: 0; gap: 0; } #picked .i { margin: 0; } }
 .found { list-style: none; margin: 0 -8px; padding: 0; }
@@ -72,7 +76,7 @@ mark.noted { border-bottom: 2px solid currentColor; }
 .found small { display: block; }
 
 /* The settings, in a menu */
-#reading, .menu form h2 { padding: 4px 16px 0; }
+#reading, .menu form h2 { padding: 4px 13px 0; }
 .menu form h2 { font-size: 14px; }
 #reading h2 { padding: 8px 0; }
 #reading .setting { flex-wrap: nowrap; margin: 0 0 8px; padding: 0; border: 0; }
@@ -81,17 +85,19 @@ mark.noted { border-bottom: 2px solid currentColor; }
 #reading output { flex: 0 0 28px; text-align: end; font-variant-numeric: tabular-nums; }
 #reading fieldset { display: block; }
 #reading fieldset .segments { clear: both; display: flex; width: 100%; }
-#reading .segments label { margin: 0; padding: 0; display: grid; }
-#reading .segments span { display: grid; place-items: center; margin: 0; padding: 0 8px; width: 100%; min-height: 36px; color: var(--dim); font-size: 14px; }
+#reading .segments label { position: relative; margin: 0; padding: 0; display: grid; }
+#reading .segments input { position: absolute; opacity: 0; }
+#reading .segments span { border-radius: inherit; display: grid; place-items: center; margin: 0; padding: 0 8px; width: 100%; min-height: 36px; color: var(--dim); font-size: 14px; }
 #reading .segments :checked + span { background: var(--accent); color: #eeeeee; }
-#reading .segments :focus-visible + span { outline: 2px solid var(--text); outline-offset: -3px; }
+#reading .segments :focus-visible + span { outline: 3px solid var(--mark); outline-offset: -3px; }
+#reading .segments :checked:focus-visible + span { outline-color: var(--text); }
 #reading noscript { display: block; padding-bottom: 8px; }
 .reading #bar .always button { justify-content: space-between; min-height: 64px; }
 .always small { display: block; }
-.always i { position: relative; flex: none; width: 52px; height: 32px; border: 2px solid var(--line); border-radius: 16px; }
-.always i::after { content: ""; position: absolute; left: 6px; top: 6px; width: 16px; height: 16px; border-radius: 50%; background: var(--dim); }
+.always i { position: relative; flex: none; width: 52px; height: 32px; border: 1px solid var(--line); border-radius: 16px; }
+.always i::after { content: ""; position: absolute; left: 7px; top: 7px; width: 16px; height: 16px; border-radius: 50%; background: var(--dim); }
 .always [aria-pressed="true"] i { border-color: var(--text); background: var(--accent); }
-.always [aria-pressed="true"] i::after { left: 22px; top: 2px; width: 24px; height: 24px; background: var(--text); }
+.always [aria-pressed="true"] i::after { left: 23px; top: 3px; width: 24px; height: 24px; background: var(--text); }
 
 #browser { display: none; }
 @media (max-width: 479px) {
@@ -106,7 +112,7 @@ mark.noted { border-bottom: 2px solid currentColor; }
 	.reading #bar .menu > div { right: 8px; }
 }
 
-.reading #bar .menu .new { display: flex; gap: 4px; padding: 4px 8px 4px 16px; }
+.reading #bar .menu .new { display: flex; gap: 4px; padding: 4px 5px 4px 13px; }
 .reading #bar .menu .new input { height: 40px; }
 .reading #bar .menu .new button { width: 40px; min-height: 40px; padding: 0; justify-content: center; }
 #text :is(button, input, select, textarea) { display: none; }

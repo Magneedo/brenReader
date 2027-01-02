@@ -97,7 +97,7 @@ fn setting(ui: &mut Ui, c: &mut Column, label: &str, more: &str, width: f32) -> 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui, mut r: Rect) {
         page_title(ui, r.cut_top(BAR).inset(16.0, 4.0), "Settings", false);
-        ui.fill(r.cut_top(1.0), 0.0, LINE);
+        ui.line(r.cut_top(1.0));
         ui.scroll_free(ui.id("settings"), r, |ui, r| {
             let mut c = Column::new(middle(r, 640.0).inset(16.0, 0.0));
             c.y += 16.0;
@@ -127,6 +127,10 @@ impl App {
         body: fn(&mut App, &mut Ui, &mut Column),
     ) {
         let from = c.y;
+        let height = ui.id(("height", title));
+        let known = ui.known_height(height, 100.0);
+        ui.fill(rect(c.r.x, from, c.r.w, known), 12.0, CARD);
+        let under = std::mem::replace(&mut ui.surface, CARD);
         let mut inner = Column {
             r: c.r.inset(18.0, 0.0),
             y: c.y + 18.0,
@@ -135,7 +139,9 @@ impl App {
         inner.y += ui.paragraph(inner.rest(), title, style, TEXT, 1) + 12.0;
         ui.scoped(title, |ui| body(self, ui, &mut inner));
         c.y = inner.y + 18.0;
-        ui.border(rect(c.r.x, from, c.r.w, c.y - from), 12.0, LINE, BORDER);
+        ui.surface = under;
+        ui.set_height(height, c.y - from);
+        ui.edge(rect(c.r.x, from, c.r.w, c.y - from), 12.0, false);
         c.y += 16.0;
     }
 

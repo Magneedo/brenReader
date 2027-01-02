@@ -178,8 +178,7 @@ impl App {
                 if tap.over {
                     ui.fill(place, 20.0, PRESSED);
                 }
-                let edge = if tap.focused { ACCENT } else { LINE };
-                ui.border(place, 20.0, edge, BORDER);
+                ui.edge(place, 20.0, tap.focused);
                 ui.label_at(
                     place.inset(12.0, 0.0),
                     &prefs.font,

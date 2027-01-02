@@ -11,6 +11,7 @@ html:where(.flow) { background: var(--back) !important; color: var(--ink) !impor
 :where(.flow) img, :where(.flow) svg, :where(.flow) video { max-width: 100% !important; max-height: calc(100vh - 2 * var(--top)) !important; height: auto; object-fit: contain; break-inside: avoid; }
 :where(.flow) table { display: block; overflow-x: auto; }
 :where(.flow) .lines { white-space: pre-wrap; }
+a:focus-visible { outline: 3px solid #1a73e8; outline-offset: 0; } /* close: a table cuts off what reaches further */
 ::selection { background: #005577; color: #eeeeee; }
 ::highlight(blue) { background: #1a73e866; }
 ::highlight(yellow) { background: #e8b10066; }
