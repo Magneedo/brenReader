@@ -285,7 +285,7 @@ impl Common {
         let full = rect(0.0, 0.0, ui.width, r.bottom());
         ui.sense(ui.id("top bar"), full, DRAG);
         ui.fill(full, 0.0, BACK);
-        ui.fill(rect(0.0, r.bottom(), ui.width, BORDER), 0.0, LINE);
+        ui.line(rect(0.0, r.bottom(), ui.width, EDGE));
         r = r.inset(4.0, 0.0);
         if ui.icon_button(r.cut_left(B), icons::ARROW_BACK, "Back") {
             return Some(None);
@@ -300,10 +300,15 @@ impl Common {
         let mut chosen = None;
         for (act, icon, label, on) in &actions[..fit] {
             let place = buttons.cut_left(B);
+            let round = place.center(40.0, 40.0);
             if *on {
-                ui.fill(place.center(40.0, 40.0), 20.0, ACCENT);
+                ui.fill(round, 20.0, ACCENT);
             }
-            if ui.icon_button(place, *icon, label) {
+            let tap = ui.icon_tap(place, *icon, label, TEXT);
+            if *on && tap.focused {
+                ui.border(round, 20.0, TEXT, BORDER);
+            }
+            if tap.clicked {
                 chosen = Some(Some(*act));
             }
         }
@@ -336,7 +341,7 @@ impl Common {
         let full = rect(0.0, y, ui.width, ui.height - y);
         ui.sense(ui.id("bottom bar"), full, DRAG);
         ui.fill(full, 0.0, BACK);
-        ui.fill(rect(0.0, y - BORDER, ui.width, BORDER), 0.0, LINE);
+        ui.line(rect(0.0, y - EDGE, ui.width, EDGE));
         rect(body.x, y, body.w, 48.0).inset(8.0, 0.0)
     }
 
@@ -366,8 +371,8 @@ impl Common {
             52.0,
         );
         ui.sense(ui.id("selection"), bar, DRAG);
-        ui.fill(bar, 26.0, BACK);
-        ui.border(bar, 26.0, LINE, BORDER);
+        ui.fill(bar, 26.0, CARD);
+        ui.edge(bar, 26.0, false);
         let mut r = bar.inset(4.0, 6.0);
         let mut chosen = None;
         for (act, icon, label) in shown {

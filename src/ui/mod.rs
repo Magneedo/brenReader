@@ -48,13 +48,17 @@ pub const ACCENT: u32 = either(0xff005577, 0xffcccccc);
 pub const TEXT: u32 = either(0xffeeeeee, 0xff000000);
 pub const DIM: u32 = either(0xffbbbbbb, 0xff444444);
 pub const URGENT: u32 = either(0xffff0000, 0xff000000);
-/// The accent where it has to stand out from [`LINE`].
-pub const STRONG: u32 = either(ACCENT, TEXT);
 /// Laid over what the pointer is on, and over what is pressed.
 pub const HOVER: u32 = either(0x12eeeeee, 0x12000000);
 pub const PRESSED: u32 = either(0x1aeeeeee, 0x1a000000);
-/// dwl's border width.
+/// Around what the keyboard is at: dwl's border width.
 pub const BORDER: f32 = 3.0;
+/// Around and between everything else.
+pub const EDGE: f32 = if PAPER { 3.0 } else { 1.0 };
+/// What cards, panels and search fields are filled with.
+pub const CARD: u32 = either(0xff292929, 0xffffffff);
+/// Blue for thin marks, for which the accent is too dark.
+pub const MARK: u32 = either(0xff1a73e8, 0xff000000);
 
 pub type Id = u64;
 pub type Point = (f32, f32);
@@ -332,6 +336,8 @@ pub struct Ui {
     said: Vec<Said>,
     pub listen: bool,
     pub apart: bool,
+    /// What the widgets stand on.
+    pub surface: u32,
     /// What the field being written to shows, and where its cursor is.
     pub typed: Option<(String, usize)>,
     /// The part of the window drawn to.
@@ -422,6 +428,7 @@ impl Ui {
             native: None,
             said: vec![],
             listen: false,
+            surface: BACK,
             apart: false,
             typed: None,
             clip: Rect::default(),
@@ -1439,6 +1446,23 @@ impl Ui {
     pub fn fill(&mut self, r: Rect, radius: f32, color: u32) {
         let radius = self.round(radius);
         self.canvas.fill(r, self.clip, radius, color);
+    }
+
+    /// A line between things. Rounding alone would make some of them a pixel
+    /// thicker than others where the scale is not whole.
+    pub fn line(&mut self, r: Rect) {
+        if PAPER {
+            return self.fill(r, 0.0, LINE);
+        }
+        let scale = self.canvas.scale;
+        let whole = |v: f32| (v * scale).round();
+        let thick = |v: f32| whole(v).max(1.0) / scale;
+        let (w, h) = match r.w < r.h {
+            true => (thick(r.w), r.h),
+            false => (r.w, thick(r.h)),
+        };
+        let (right, bottom) = (whole(r.right()) / scale, whole(r.bottom()) / scale);
+        self.fill(rect(right - w, bottom - h, w, h), 0.0, LINE);
     }
 
     pub fn border(&mut self, r: Rect, radius: f32, color: u32, width: f32) {

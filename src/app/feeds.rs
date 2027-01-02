@@ -326,7 +326,7 @@ impl App {
         if wide {
             let side = r.cut_left(270.0);
             self.sidebar(ui, side);
-            ui.fill(r.cut_left(BORDER), 0.0, LINE);
+            ui.line(r.cut_left(EDGE));
         }
         self.feeds_bar(ui, r.cut_top(BAR), wide);
         if page_search(ui, &mut r, &mut self.feeds.query, "Search articles") {
@@ -546,7 +546,7 @@ impl App {
             r = r.cut_left(304.0f32.min(window.w - 56.0) + ui.insets[3]);
             ui.sense(ui.id("drawer"), r, DRAG);
             ui.fill(r, 0.0, BACK);
-            ui.fill(rect(r.right(), r.y, BORDER, r.h), 0.0, LINE);
+            ui.line(rect(r.right(), r.y, EDGE, r.h));
             r.cut_left(ui.insets[3]);
             r.cut_top(ui.insets[0]);
             r.cut_bottom(ui.insets[2]);
@@ -640,7 +640,7 @@ impl App {
         } else if tap.over || tap.down {
             ui.fill(place, 0.0, HOVER);
         }
-        ui.fill(rect(place.x, place.bottom() - 1.0, place.w, 1.0), 0.0, LINE);
+        ui.line(rect(place.x, place.bottom() - 1.0, place.w, 1.0));
         let mut inside = place.inset(14.0, 8.0);
         if !row.thumb.is_empty() {
             let thumb = inside.cut_right(68.0);

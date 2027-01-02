@@ -82,6 +82,14 @@ impl Ui {
 
     // --- Buttons ---
 
+    /// The line around something, which shows when the keyboard is there.
+    pub fn edge(&mut self, r: Rect, radius: f32, focused: bool) {
+        match focused {
+            true => self.border(r, radius, MARK, BORDER),
+            false => self.border(r, radius, LINE, EDGE),
+        }
+    }
+
     fn ring(&mut self, r: Rect, radius: f32, color: u32) {
         self.border(r, radius, color, BORDER);
     }
@@ -121,10 +129,10 @@ impl Ui {
             self.fill(r, radius, PRESSED);
         }
         if kind == Kind::Outlined {
-            self.border(r, radius, LINE, BORDER);
+            self.edge(r, radius, false);
         }
         if tap.focused {
-            self.ring(r, radius, if fill.is_some() { TEXT } else { ACCENT });
+            self.ring(r, radius, if fill.is_some() { TEXT } else { MARK });
         }
         let style = Style::new(14.0).bold();
         let shown = icon.is_some() as u8 as f32 * 26.0;
@@ -166,7 +174,7 @@ impl Ui {
             self.fill(round, 20.0, PRESSED);
         }
         if tap.focused {
-            self.ring(round, 20.0, ACCENT);
+            self.ring(round, 20.0, MARK);
         }
         self.icon(r, icon, 24.0, color);
         self.tip(&tap, r, tip);
@@ -179,10 +187,13 @@ impl Ui {
         if selected {
             self.say(r, "Selected");
         }
+        // On a card, [`BORDER`] inside its line: round like its corners.
+        let round = !PAPER && self.surface == CARD;
+        let radius = if round { 9.0 } else { 0.0 };
         if selected || tap.focused {
-            self.fill(r, 0.0, ACCENT);
+            self.fill(r, radius, ACCENT);
         } else if tap.over || tap.down {
-            self.fill(r, 0.0, HOVER);
+            self.fill(r, radius, HOVER);
         }
         tap
     }
@@ -217,7 +228,8 @@ impl Ui {
         inside.cut_right(16.0);
         self.two_lines(inside, label, more);
         self.fill(track, 16.0, if on && !tap.focused { ACCENT } else { BACK });
-        self.border(track, 16.0, if on { TEXT } else { LINE }, 2.0);
+        let edge = if PAPER { 2.0 } else { EDGE };
+        self.border(track, 16.0, if on { TEXT } else { LINE }, edge);
         let size = if on { 24.0 } else { 16.0 };
         let x = if on {
             track.right() - 28.0
@@ -232,37 +244,36 @@ impl Ui {
 
     /// Buttons of which one is chosen.
     pub fn segments(&mut self, r: Rect, options: &[(char, &str)], chosen: usize) -> Option<usize> {
-        let mut clicked = None;
+        let (mut clicked, mut ring) = (None, None);
         let width = r.w / options.len() as f32;
+        // Only the outer ends are round.
+        let radius = r.h / 2.0;
         for (i, (icon, label)) in options.iter().enumerate() {
             let place = rect(r.x + width * i as f32, r.y, width, r.h);
             let tap = self.tap(self.id(("segment", label, i)), place);
             if i == chosen {
                 self.say(place, "Selected");
             }
-            let inside = place.inset(BORDER / 2.0, BORDER / 2.0);
-            // Only the outer ends are round.
-            let radius = r.h / 2.0;
+            let (first, last) = (i == 0, i + 1 == options.len());
+            let wide = rect(
+                if first { place.x } else { place.x - radius },
+                place.y,
+                width + if first { 0.0 } else { radius } + if last { 0.0 } else { radius },
+                place.h,
+            );
             let color = match (i == chosen, tap.over) {
                 (true, _) => Some(ACCENT),
                 (false, true) => Some(PRESSED),
                 _ => None,
             };
             if let Some(color) = color {
-                let (first, last) = (i == 0, i + 1 == options.len());
-                let wide = rect(
-                    if first { place.x } else { place.x - radius },
-                    place.y,
-                    width + if first { 0.0 } else { radius } + if last { 0.0 } else { radius },
-                    place.h,
-                );
                 self.clipped(place, |ui| ui.fill(wide, radius, color));
             }
             if tap.focused {
-                self.border(inside, 4.0, TEXT, BORDER);
+                ring = Some((place, wide, if i == chosen { TEXT } else { MARK }));
             }
             if i > 0 {
-                self.fill(rect(place.x - 1.5, r.y, BORDER, r.h), 0.0, LINE);
+                self.line(rect(place.x - EDGE / 2.0, r.y, EDGE, r.h));
             }
             let text = if i == chosen { TEXT } else { DIM };
             let style = Style::new(14.0);
@@ -282,7 +293,19 @@ impl Ui {
             self.label_at(inside, label, style, text, Align::Center);
             clicked = clicked.or(tap.clicked.then_some(i));
         }
-        self.border(r, r.h / 2.0, LINE, BORDER);
+        self.edge(r, radius, false);
+        if let Some((place, wide, color)) = ring {
+            self.clipped(place, |ui| {
+                ui.border(wide, radius, color, BORDER);
+                if wide.x < place.x {
+                    ui.fill(rect(place.x, place.y, BORDER, place.h), 0.0, color);
+                }
+                if wide.right() > place.right() {
+                    let end = rect(place.right() - BORDER, place.y, BORDER, place.h);
+                    ui.fill(end, 0.0, color);
+                }
+            });
+        }
         clicked
     }
 
@@ -309,7 +332,7 @@ impl Ui {
         );
         self.fill(knob, 10.0, TEXT);
         if tap.focused {
-            self.ring(knob.inset(-5.0, -5.0), 15.0, ACCENT);
+            self.ring(knob.inset(-5.0, -5.0), 15.0, MARK);
         }
         let step = (to - from) / steps as f32;
         if self.focused() == Some(id) {
@@ -334,7 +357,7 @@ impl Ui {
         if tap.over {
             self.fill(r, 12.0, HOVER);
         }
-        self.border(r, 12.0, if tap.focused { ACCENT } else { LINE }, BORDER);
+        self.edge(r, 12.0, tap.focused);
         self.caption(r, label, DIM);
         let mut inside = r.inset(14.0, 0.0);
         let arrow = inside.cut_right(24.0);
@@ -351,7 +374,7 @@ impl Ui {
         let style = Style::new(12.0);
         let width = self.fonts.width(style, label).min(r.w - 32.0);
         let place = rect(r.x + 12.0, r.y - 7.0, width + 8.0, 16.0);
-        self.fill(place, 0.0, BACK);
+        self.fill(place, 0.0, self.surface);
         self.label(
             rect(place.x + 4.0, place.y, width + 1.0, 16.0),
             label,
@@ -464,6 +487,17 @@ impl Ui {
         self.scrolls.entry(id).or_default().leads = Some((back, on));
     }
 
+    /// How tall something was in the last pass.
+    pub fn known_height(&self, id: Id, usual: f32) -> f32 {
+        self.heights.get(&id).copied().unwrap_or(usual)
+    }
+
+    pub fn set_height(&mut self, id: Id, height: f32) {
+        if self.heights.insert(id, height) != Some(height) {
+            self.again = true;
+        }
+    }
+
     pub fn offset(&self, id: Id) -> f32 {
         self.scrolls.get(&id).map_or(0.0, |s| s.offset)
     }
@@ -568,6 +602,15 @@ impl Ui {
 
     // --- Panels ---
 
+    /// A soft shadow, as mail's menus have.
+    fn shadow(&mut self, r: Rect) {
+        const SOFT: f32 = 14.0;
+        let place = r.moved(0.0, 8.0).inset(-SOFT, -SOFT);
+        let radius = self.round(12.0) + SOFT;
+        self.canvas
+            .shadow(place, self.clip, radius, 0x73000000, 2.0 * SOFT);
+    }
+
     /// Something above the page, which is dimmed unless it comes up by `rise`
     /// 0; true when it should close.
     fn panel(&mut self, id: Id, r: Rect, rise: f32, body: impl FnOnce(&mut Ui, Rect)) -> bool {
@@ -582,14 +625,18 @@ impl Ui {
                 if !PAPER {
                     ui.fill(window, 0.0, shade << 24);
                 }
+            } else if !PAPER {
+                ui.shadow(r);
             }
             let tap = ui.sense(outside, window, TAP | SCRIM);
             ui.moving(id, window, |ui| {
                 // The panel itself swallows clicks.
                 ui.sense(ui.id(("inside", id)), r, DRAG);
-                ui.fill(r, 12.0, BACK);
+                ui.fill(r, 12.0, CARD);
+                let under = std::mem::replace(&mut ui.surface, CARD);
                 ui.clipped(r, |ui| ui.scoped(id, |ui| body(ui, r)));
-                ui.border(r, 12.0, LINE, BORDER);
+                ui.surface = under;
+                ui.edge(r, 12.0, false);
             });
             tap.clicked || ui.pressed(Key::Escape)
         })
@@ -745,7 +792,7 @@ impl Ui {
         self.clip = self.window();
         let place = rect(x, y, w, h);
         self.fill(place, 8.0, BACK);
-        self.border(place, 8.0, LINE, 2.0);
+        self.border(place, 8.0, LINE, if PAPER { 2.0 } else { EDGE });
         self.draw(&layout, x + 10.0, y + 7.0);
     }
 }

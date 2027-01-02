@@ -473,13 +473,13 @@ impl App {
             let by = behind as f32 * 6.0;
             let edge = rect(place.x + by, place.y + 12.0 - by, place.w - 2.0 * by, 40.0);
             ui.fill(edge, 12.0, BACK);
-            ui.border(edge, 12.0, LINE, BORDER);
+            ui.edge(edge, 12.0, false);
         }
         let mut top = place;
         top.cut_top(12.0);
         let top = ui.snap(top);
         self.cover(ui, top, &front);
-        ui.border(top, 12.0, LINE, BORDER);
+        ui.edge(top, 12.0, false);
         let books = if count == 1 { "book" } else { "books" };
         let more = match finished {
             0 => format!("{count} {books}"),
@@ -526,11 +526,11 @@ impl App {
             ui.say(badge, "Finished");
         } else if book.progress > 0.0 {
             let bar = rect(place.x + 10.0, place.bottom() - 11.0, place.w - 20.0, 4.0);
-            ui.fill(bar, 2.0, LINE);
+            ui.fill(bar, 2.0, if PAPER { LINE } else { CARD });
             let read = rect(bar.x, bar.y, bar.w * book.progress as f32, 4.0);
-            ui.fill(read, 2.0, STRONG);
+            ui.fill(read, 2.0, MARK);
         }
-        ui.border(place, 12.0, LINE, BORDER);
+        ui.edge(place, 12.0, false);
         let number = core::series(&book.series).1;
         let more = match self.library.series {
             Some(_) if !number.is_empty() => format!("Book {number}"),
